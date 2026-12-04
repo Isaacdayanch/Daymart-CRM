@@ -868,5 +868,7 @@ export interface PedidoChinaLinea {
   cbm: number | null;
   peso_kg: number | null;
   colores: { nombre: string; cantidad: number }[] | null;
+  /** Foto sacada del PDF, si traía. */
+  imagen_url?: string | null;
   creado_en: string;
 }

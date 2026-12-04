@@ -4,13 +4,13 @@ import { revalidatePath } from "next/cache";
 import { createClient } from "@/lib/supabase/server";
 import { obtenerPerfilActual } from "@/lib/perfil";
 import { nombreArchivoSeguro } from "@/lib/form-helpers";
-import { paginasDePdf } from "@/lib/pi-pdf";
+import { leerPdf } from "@/lib/pi-pdf";
 import { leerPi, type PiLeido } from "@/lib/pi-proveedor";
 import type { DecisionRenglon, EntradaConfirmarPi } from "@/lib/pi-cruce";
 import { sinColumnasFaltantes } from "@/lib/columnas-faltantes";
 import { guardarEnCatalogo, skusExistentes } from "@/lib/catalogo";
 import { CAPACIDAD_CBM_DEFAULT, LIMITE_PESO_KG_DEFAULT, skuLibre, skuNuevo, skuSugerido } from "@/lib/calculos";
-import { siguienteNumeroContenedor } from "@/lib/planeador";
+import { camposCopiadosDe, siguienteNumeroContenedor } from "@/lib/planeador";
 import type { Contenedor, Marca, Producto, ProductoCatalogo } from "@/lib/tipos";
 
 const TAMANO_MAXIMO = 10 * 1024 * 1024;
@@ -48,10 +48,38 @@ export async function leerPiAccion(formData: FormData): Promise<LecturaPi> {
   if (errorSubida) return { error: `No se pudo guardar el archivo: ${errorSubida.message}` };
 
   let pi: PiLeido;
+  let fotos: Awaited<ReturnType<typeof leerPdf>>["imagenes"];
   try {
-    pi = leerPi(await paginasDePdf(bytes));
+    const lectura = await leerPdf(bytes);
+    fotos = lectura.imagenes;
+    pi = leerPi(lectura.paginas);
   } catch (e) {
     return { error: `El archivo se guardó, pero no se pudo leer como PDF: ${e instanceof Error ? e.message : String(e)}` };
+  }
+
+  // Las fotos que cayeron en algún renglón se suben al bucket público de
+  // productos (igual que las fotos de celular) y la línea se queda con su link.
+  const claves = Array.from(new Set(pi.lineas.map((l) => l.imagenClave).filter((c): c is string => Boolean(c) && fotos.has(c!))));
+  if (claves.length > 0) {
+    const carpeta = `pi/${crypto.randomUUID()}`;
+    const urls = new Map<string, string>();
+    let fallas = 0;
+    for (let i = 0; i < claves.length; i += 6) {
+      await Promise.all(
+        claves.slice(i, i + 6).map(async (clave) => {
+          const foto = fotos.get(clave)!;
+          const rutaFoto = `${carpeta}/${clave.replace(/[^a-zA-Z0-9_-]/g, "")}.jpg`;
+          const { error } = await supabase.storage.from("productos").upload(rutaFoto, foto.jpeg, { contentType: "image/jpeg", upsert: true });
+          if (error) {
+            fallas += 1;
+            return;
+          }
+          urls.set(clave, supabase.storage.from("productos").getPublicUrl(rutaFoto).data.publicUrl);
+        }),
+      );
+    }
+    for (const linea of pi.lineas) linea.imagenUrl = linea.imagenClave ? (urls.get(linea.imagenClave) ?? null) : null;
+    if (fallas > 0) pi.avisos.push(`${fallas} foto${fallas === 1 ? "" : "s"} del PDF no se pudieron guardar; esos productos quedan sin foto (se la pones después).`);
   }
   return { error: null, archivoRuta: ruta, archivoNombre: nombre, pi };
 }
@@ -171,8 +199,21 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
     cbm: l.cbm,
     peso_kg: l.pesoKg,
     colores: l.colores,
+    imagen_url: l.imagenUrl,
   }));
-  const { data: lineasGuardadas, error: errorLineas } = await supabase.from("pedidos_china_lineas").insert(filasLineas).select("id, orden").returns<{ id: string; orden: number }[]>();
+  let { data: lineasGuardadas, error: errorLineas } = await supabase.from("pedidos_china_lineas").insert(filasLineas).select("id, orden").returns<{ id: string; orden: number }[]>();
+  if (errorLineas && /imagen_url/.test(errorLineas.message)) {
+    // El SQL 0064 viejo no traía la columna de la foto: se guardan sin ella.
+    ({ data: lineasGuardadas, error: errorLineas } = await supabase
+      .from("pedidos_china_lineas")
+      .insert(filasLineas.map((f) => {
+        const sinFoto: Record<string, unknown> = { ...f };
+        delete sinFoto.imagen_url;
+        return sinFoto;
+      }))
+      .select("id, orden")
+      .returns<{ id: string; orden: number }[]>());
+  }
   if (errorLineas || !lineasGuardadas) return fallar(`No se pudieron guardar las líneas del PI: ${errorLineas?.message ?? "sin respuesta"}`);
   const idLinea = new Map<number, string>();
   for (const l of lineasGuardadas) idLinea.set(l.orden - 1, l.id);
@@ -192,6 +233,9 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
   let ligados = 0;
   let omitidos = 0;
   const idsCreados: string[] = [];
+  const idsLigados = new Set<string>();
+  /** Piezas que el contenedor tenía de más respecto al PI (para moverlas). */
+  const sobrasPorProducto = new Map<string, { producto: Producto; piezas: number }>();
 
   for (const d of entrada.decisiones as DecisionRenglon[]) {
     const linea = entrada.lineas[d.lineaIndice];
@@ -209,8 +253,12 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
       if (!actual) return fallar("Uno de los productos del contenedor ya no existe. Vuelve a revisar el PI.");
       const cantidadPi = d.parEsDosPiezas ? d.cantidad * 2 : d.cantidad;
       const precioPi = d.parEsDosPiezas ? redondear(d.precioUsd / 2) : d.precioUsd;
-      if (d.usarCantidadPi) cambios.cantidad = cantidadPi;
+      if (d.usarCantidadPi) {
+        cambios.cantidad = cantidadPi;
+        if (actual.cantidad > cantidadPi) sobrasPorProducto.set(actual.id, { producto: actual, piezas: actual.cantidad - cantidadPi });
+      }
       if (d.usarPrecioPi) cambios.precio_dolares = precioPi;
+      if (!actual.imagen_url && linea.imagenUrl) cambios.imagen_url = linea.imagenUrl;
       if (!actual.piezas_por_caja || actual.piezas_por_caja <= 1) {
         if (linea.piezasPorCaja) cambios.piezas_por_caja = d.parEsDosPiezas ? linea.piezasPorCaja * 2 : linea.piezasPorCaja;
       }
@@ -221,6 +269,7 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
       const { error } = await sinColumnasFaltantes(cambios, (f) => supabase.from("productos").update(f).eq("id", d.productoId!));
       if (error) return fallar(`No se pudo ligar el producto ${actual.sku}: ${error}`);
       ligados += 1;
+      idsLigados.add(actual.id);
       continue;
     }
 
@@ -243,7 +292,7 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
       categoria: entrada.categoria || ficha?.categoria || "",
       fabrica: e.proveedor,
       proveedor: e.contacto,
-      imagen_url: ficha?.imagen_url ?? null,
+      imagen_url: ficha?.imagen_url ?? linea.imagenUrl ?? null,
       sku,
       nombre: ficha?.nombre ?? nombre,
       memo,
@@ -280,6 +329,77 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
     orden += 1;
     nuevos += 1;
     await guardarEnCatalogo(supabase, { ...datos, marca_id: marca?.id ?? ficha?.marca_id ?? null, peso_kg: pesoKg, ...mancuerna });
+  }
+
+  // Lo que el PI no cubre se va al siguiente contenedor (Isaac, 4 dic: "le
+  // subo el PDF al 16 y mover el resto al 17 y así irlo recorriendo").
+  const idsTocados = new Set([...idsLigados, ...idsCreados]);
+  if (entrada.destino.tipo === "EXISTENTE" && entrada.sobrantes?.accion === "MOVER") {
+    const { data: enContenedor } = await supabase.from("productos").select("*").eq("contenedor_id", contenedorId).order("orden").returns<Producto[]>();
+    const sinCubrir = (enContenedor ?? []).filter((p) => !idsTocados.has(p.id));
+    const sobras = Array.from(sobrasPorProducto.values());
+    if (sinCubrir.length > 0 || sobras.length > 0) {
+      let destino: Contenedor | null = null;
+      if (entrada.sobrantes.destino === "NUEVO") {
+        const numero = siguienteNumeroContenedor(contenedoresTodos ?? []);
+        const creado = { fila: null as Contenedor | null };
+        const { error } = await sinColumnasFaltantes({ numero, booking: null, estado: "CONFIGURANDOSE", ...camposCopiadosDe(contenedor) }, async (f) => {
+          const r = await supabase.from("contenedores").insert(f).select("*").single<Contenedor>();
+          creado.fila = r.data ?? null;
+          return r;
+        });
+        if (error || !creado.fila) {
+          hechos.push(`⚠ No se pudo crear el contenedor #${numero} para lo que sobra: ${error ?? "sin respuesta"}. Lo que sobra se quedó en el #${contenedor.numero}.`);
+        } else {
+          destino = creado.fila;
+          await supabase.from("historial_estados_contenedor").insert({ contenedor_id: destino.id, estado: "CONFIGURANDOSE" });
+          hechos.push(`Se creó el contenedor #${numero} (configurándose) para lo que sobra.`);
+        }
+      } else {
+        destino = (contenedoresTodos ?? []).find((c) => c.id === entrada.sobrantes!.destino && !c.eliminado_en && c.estado === "CONFIGURANDOSE") ?? null;
+        if (!destino) hechos.push(`⚠ El contenedor elegido para lo que sobra ya no se está configurando: todo se quedó en el #${contenedor.numero}.`);
+      }
+      if (destino) {
+        const { data: ultimoDestino } = await supabase.from("productos").select("orden").eq("contenedor_id", destino.id).order("orden", { ascending: false }).limit(1).maybeSingle<{ orden: number }>();
+        let ordenDestino = (ultimoDestino?.orden ?? 0) + 1;
+        let movidos = 0;
+        let piezasMovidas = 0;
+        const traslados: Record<string, unknown>[] = [];
+        for (const p of sinCubrir) {
+          const { error } = await supabase.from("productos").update({ contenedor_id: destino.id, orden: ordenDestino++ }).eq("id", p.id);
+          if (error) {
+            hechos.push(`⚠ No se pudo mover ${p.nombre}: ${error.message}`);
+            continue;
+          }
+          movidos += 1;
+          traslados.push({ producto_id: p.id, sku: p.sku, nombre: p.nombre, cantidad: p.cantidad, parcial: false, origen_contenedor_id: contenedor.id, destino_contenedor_id: destino.id, origen_numero: contenedor.numero, destino_numero: destino.numero });
+        }
+        for (const { producto, piezas } of sobras) {
+          // Misma ficha con las piezas de más; el original ya quedó con lo del PI.
+          const ficha: Record<string, unknown> = { ...producto };
+          delete ficha.id;
+          delete ficha.creado_en;
+          delete ficha.actualizado_en;
+          delete ficha.pedido_linea_id;
+          const creado = { id: null as string | null };
+          const { error } = await sinColumnasFaltantes({ ...ficha, contenedor_id: destino.id, cantidad: piezas, orden: ordenDestino++ }, async (f) => {
+            const r = await supabase.from("productos").insert(f).select("id").single<{ id: string }>();
+            creado.id = r.data?.id ?? null;
+            return r;
+          });
+          if (error) {
+            hechos.push(`⚠ No se pudieron pasar ${piezas} pzas de ${producto.nombre} al #${destino.numero}: ${error}`);
+            continue;
+          }
+          piezasMovidas += piezas;
+          traslados.push({ producto_id: creado.id, sku: producto.sku, nombre: producto.nombre, cantidad: piezas, parcial: true, origen_contenedor_id: contenedor.id, destino_contenedor_id: destino.id, origen_numero: contenedor.numero, destino_numero: destino.numero });
+        }
+        if (traslados.length > 0) await supabase.from("traslados_producto").insert(traslados);
+        if (movidos > 0) hechos.push(`${movidos} producto${movidos === 1 ? "" : "s"} que no vienen en el PI se pasaron al contenedor #${destino.numero}.`);
+        if (piezasMovidas > 0) hechos.push(`${piezasMovidas.toLocaleString("es-MX")} piezas de más (según el PI) se pasaron al contenedor #${destino.numero}.`);
+        revalidatePath(`/contenedores/${destino.id}`);
+      }
+    }
   }
 
   if (nuevos > 0) hechos.push(`${nuevos} producto${nuevos === 1 ? "" : "s"} nuevo${nuevos === 1 ? "" : "s"} en el contenedor #${contenedor.numero}.`);

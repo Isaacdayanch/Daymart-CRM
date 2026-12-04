@@ -307,4 +307,9 @@ export interface EntradaConfirmarPi {
   marcaId: string | null;
   categoria: string;
   decisiones: DecisionRenglon[];
+  /** Solo al ligar a un contenedor existente: qué hacer con lo que el PI no
+   * cubre (productos que no vienen y piezas de más de los que sí vienen).
+   * destino = id de otro contenedor configurándose, o "NUEVO" para crear el
+   * siguiente. */
+  sobrantes?: { accion: "DEJAR" | "MOVER"; destino: string };
 }

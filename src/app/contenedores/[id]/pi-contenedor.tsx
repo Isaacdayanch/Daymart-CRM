@@ -1,5 +1,6 @@
 "use client";
 
+import { Miniatura } from "@/components/miniatura";
 import { useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -132,7 +133,8 @@ export function PiContenedor({
         <summary className="cursor-pointer select-none text-xs font-medium text-zinc-600 hover:text-zinc-900">Ver las {lineas.length} líneas del PI</summary>
         <ul className="mt-2 divide-y divide-zinc-100">
           {lineas.map((l) => (
-            <li key={l.id} className="flex flex-wrap items-baseline justify-between gap-2 py-2 text-xs">
+            <li key={l.id} className="flex flex-wrap items-center justify-between gap-2 py-2 text-xs">
+              {l.imagen_url ? <Miniatura src={l.imagen_url} alt="" tamano={32} className="h-8 w-8 shrink-0 rounded-lg object-cover" /> : null}
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-zinc-900">
                   <span className="mr-1 font-mono text-zinc-400">#{l.orden}</span>

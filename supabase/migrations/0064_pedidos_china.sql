@@ -63,8 +63,11 @@ create table if not exists pedidos_china_lineas (
   peso_kg numeric,
   -- Desglose por color leído del PI: [{nombre, cantidad}] (null si no trae).
   colores jsonb,
+  -- Foto sacada del PDF (bucket público `productos`, carpeta `pi/`), si traía.
+  imagen_url text,
   creado_en timestamptz not null default now()
 );
+alter table pedidos_china_lineas add column if not exists imagen_url text;
 
 create index if not exists pedidos_china_contenedor_idx on pedidos_china(contenedor_id);
 create index if not exists pedidos_china_padre_idx on pedidos_china(pedido_padre_id);
@@ -75,8 +78,10 @@ create index if not exists productos_pedido_linea_idx on productos(pedido_linea_
 
 alter table pedidos_china enable row level security;
 alter table pedidos_china_lineas enable row level security;
+drop policy if exists "requiere sesion pedidos china" on pedidos_china;
 create policy "requiere sesion pedidos china" on pedidos_china
   for all using (auth.uid() is not null) with check (auth.uid() is not null);
+drop policy if exists "requiere sesion pedidos china lineas" on pedidos_china_lineas;
 create policy "requiere sesion pedidos china lineas" on pedidos_china_lineas
   for all using (auth.uid() is not null) with check (auth.uid() is not null);
 

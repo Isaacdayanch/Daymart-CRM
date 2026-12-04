@@ -108,6 +108,15 @@ export function ImportarPi({
   const contenedorDestino = destinoTipo === "EXISTENTE" ? (contenedores.find((c) => c.id === contenedorId) ?? null) : null;
   const productosDestino = useMemo(() => contenedorDestino?.productos ?? [], [contenedorDestino]);
 
+  // Qué hacer con lo que el PI no cubre del contenedor existente: por defecto
+  // se pasa al siguiente contenedor que se esté configurando (o a uno nuevo).
+  const [sobrantesEleccion, setSobrantesEleccion] = useState<string | null>(null);
+  const siguienteConfigurandose = useMemo(() => {
+    if (!contenedorDestino) return null;
+    return contenedores.filter((c) => c.numero > contenedorDestino.numero).sort((a, b) => a.numero - b.numero)[0] ?? null;
+  }, [contenedores, contenedorDestino]);
+  const sobrantesValor = sobrantesEleccion ?? siguienteConfigurandose?.id ?? "NUEVO";
+
   function iniciarRenglones(pi: PiLeido) {
     const filas: RenglonUi[] = [];
     const nuevosAjustes: Record<number, AjustesLinea> = {};
@@ -250,6 +259,31 @@ export function ImportarPi({
     return { nuevos, ligados, omitidos, usd };
   }, [lectura, renglones]);
 
+  // Lo que sobra del contenedor existente: productos que el PI no trae y
+  // piezas de más de los que sí trae (si se va a poner la cantidad del PI).
+  const sobra = useMemo(() => {
+    if (!lectura || destinoTipo !== "EXISTENTE") return null;
+    const cubiertos = new Map<string, number>();
+    for (const r of renglones) {
+      if (!r.destino.startsWith("p:")) continue;
+      const id = r.destino.slice(2);
+      if (!r.usarCantidadPi) {
+        cubiertos.set(id, Number.POSITIVE_INFINITY);
+        continue;
+      }
+      const aj = ajustes[r.lineaIndice];
+      const linea = lectura.pi.lineas[r.lineaIndice];
+      const factor = aj?.parEsDosPiezas && linea.unidad?.startsWith("pair") ? 2 : 1;
+      cubiertos.set(id, (cubiertos.get(id) ?? 0) + numeroDe(r.cantidad) * factor);
+    }
+    const sinCubrir = productosDestino.filter((p) => !cubiertos.has(p.id));
+    const deMas = productosDestino
+      .map((p) => ({ producto: p, piezas: p.cantidad - (cubiertos.get(p.id) ?? 0) }))
+      .filter((x) => cubiertos.has(x.producto.id) && Number.isFinite(x.piezas) && x.piezas > 0);
+    return { sinCubrir, deMas };
+  }, [lectura, destinoTipo, renglones, ajustes, productosDestino]);
+  const haySobra = Boolean(sobra && (sobra.sinCubrir.length > 0 || sobra.deMas.length > 0));
+
   async function confirmar() {
     if (!lectura) return;
     setError(null);
@@ -312,6 +346,7 @@ export function ImportarPi({
       marcaId: marcaId || null,
       categoria: categoria.trim(),
       decisiones,
+      sobrantes: destinoTipo === "EXISTENTE" && haySobra ? (sobrantesValor === "DEJAR" ? { accion: "DEJAR", destino: "" } : { accion: "MOVER", destino: sobrantesValor }) : undefined,
     };
     setCargando(true);
     const r = await confirmarPiAccion(entrada);
@@ -500,6 +535,56 @@ export function ImportarPi({
         ))}
       </ol>
 
+      {sobra && haySobra && contenedorDestino && (
+        <div className="rounded-3xl border border-sky-200 bg-sky-50 p-5">
+          <p className="text-base font-semibold text-sky-900">Lo que sobra del contenedor {contenedorDestino.numero}</p>
+          <p className="mt-1 text-sm text-sky-800">
+            Esto está hoy en el contenedor {contenedorDestino.numero} pero el PI no lo cubre. Lo normal es pasarlo al siguiente contenedor para irlo recorriendo.
+          </p>
+          <ul className="mt-3 divide-y divide-sky-100 rounded-2xl bg-white/70">
+            {sobra.sinCubrir.map((p) => (
+              <li key={p.id} className="flex items-center gap-3 px-3 py-2 text-sm">
+                {p.imagen_url ? <Miniatura src={p.imagen_url} alt="" tamano={36} className="h-9 w-9 shrink-0 rounded-lg object-cover" /> : <div className="h-9 w-9 shrink-0 rounded-lg bg-zinc-100" />}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium text-zinc-900">{p.nombre}</p>
+                  <p className="text-xs text-zinc-500">{p.sku} · no viene en el PI</p>
+                </div>
+                <p className="shrink-0 text-sm text-zinc-700">{p.cantidad.toLocaleString("es-MX")} pzas</p>
+              </li>
+            ))}
+            {sobra.deMas.map(({ producto: p, piezas }) => (
+              <li key={`${p.id}-demas`} className="flex items-center gap-3 px-3 py-2 text-sm">
+                {p.imagen_url ? <Miniatura src={p.imagen_url} alt="" tamano={36} className="h-9 w-9 shrink-0 rounded-lg object-cover" /> : <div className="h-9 w-9 shrink-0 rounded-lg bg-zinc-100" />}
+                <div className="min-w-0 flex-1">
+                  <p className="truncate font-medium text-zinc-900">{p.nombre}</p>
+                  <p className="text-xs text-zinc-500">
+                    {p.sku} · tienes {p.cantidad.toLocaleString("es-MX")} y el PI trae {(p.cantidad - piezas).toLocaleString("es-MX")}
+                  </p>
+                </div>
+                <p className="shrink-0 text-sm text-zinc-700">{piezas.toLocaleString("es-MX")} pzas de más</p>
+              </li>
+            ))}
+          </ul>
+          <div className="mt-3 max-w-md">
+            <label className="block text-xs font-medium text-sky-900">¿Qué hacemos con eso?</label>
+            <div className="mt-1">
+              <Selector
+                key={sobrantesValor}
+                defaultValue={sobrantesValor}
+                onChange={setSobrantesEleccion}
+                opciones={[
+                  ...contenedores.filter((c) => c.id !== contenedorDestino.id).sort((a, b) => a.numero - b.numero).map((c) => ({ value: c.id, label: `Pasarlo al contenedor #${c.numero} (configurándose)` })),
+                  { value: "NUEVO", label: `Pasarlo a un contenedor nuevo #${numeroSiguiente}` },
+                  { value: "DEJAR", label: `Dejarlo en el contenedor ${contenedorDestino.numero}` },
+                ]}
+              />
+            </div>
+            {sobrantesValor === "NUEVO" && <p className="mt-1 text-xs text-sky-800">El contenedor nuevo se crea configurándose, con el mismo proveedor y los estimados de flete, aduana y otros gastos copiados del {contenedorDestino.numero}.</p>}
+            {sobra.deMas.length > 0 && sobrantesValor !== "DEJAR" && <p className="mt-1 text-xs text-sky-800">Las piezas de más se pasan como una copia del producto (misma ficha, foto y precio) con solo esas piezas.</p>}
+          </div>
+        </div>
+      )}
+
       <div className="sticky bottom-0 rounded-3xl border border-zinc-200 bg-white/95 p-5 shadow-lg backdrop-blur">
         {resumen && (
           <p className="text-sm text-zinc-700">
@@ -578,7 +663,12 @@ function LineaCard({
   return (
     <li className={`rounded-3xl border bg-white p-5 ${todosOmitidos ? "border-zinc-200 opacity-70" : "border-zinc-200"}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
+        {linea.imagenUrl ? (
+          <Miniatura src={linea.imagenUrl} alt="" tamano={56} className="h-14 w-14 shrink-0 rounded-xl border border-zinc-100 object-cover" />
+        ) : (
+          <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-[10px] text-zinc-400">sin foto</div>
+        )}
+        <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-zinc-900">
             <span className="mr-2 font-mono text-xs text-zinc-400">#{indice + 1}</span>
             {linea.descripcion || "(sin nombre en el PI)"}

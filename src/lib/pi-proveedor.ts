@@ -18,8 +18,19 @@ export interface ItemTexto {
   str: string;
 }
 
+/** Una foto pintada en la página: esquina inferior izquierda y tamaño en
+ * puntos del PDF; `clave` apunta a la imagen ya extraída. */
+export interface ImagenEnPagina {
+  clave: string;
+  x: number;
+  y: number;
+  ancho: number;
+  alto: number;
+}
+
 export interface PaginaTexto {
   items: ItemTexto[];
+  imagenes?: ImagenEnPagina[];
 }
 
 export interface ColorPi {
@@ -60,6 +71,10 @@ export interface LineaPi {
   textoColores: string | null;
   /** La unidad es "kg": el precio es por kilo y la cantidad son kilos. */
   porKilo: boolean;
+  /** Foto del PDF que cae en este renglón (clave de `PaginaTexto.imagenes`). */
+  imagenClave: string | null;
+  /** La misma foto ya subida al bucket (la pone el servidor; null si no hay). */
+  imagenUrl: string | null;
 }
 
 export interface ExtraPi {
@@ -409,7 +424,36 @@ function leerBanda(banda: Banda, columnas: Columnas, orden: number): LineaPi {
     coloresLeidos,
     textoColores,
     porKilo: unidad === "kg" || unidad === "kgs",
+    imagenClave: null,
+    imagenUrl: null,
   };
+}
+
+/** Reparte las fotos de la página entre los renglones: cada foto va al
+ * renglón cuyo número queda más cerca (en altura) de su centro, y si a un
+ * renglón le caen varias se queda con la más grande. Una misma foto pintada
+ * varias veces (las mancuernas) es una entrada por cada vez que aparece. */
+function repartirImagenes(bandas: Banda[], imagenes: ImagenEnPagina[], columnas: Columnas): Map<Banda, string> {
+  const candidatas = new Map<Banda, { clave: string; area: number }[]>();
+  for (const img of imagenes) {
+    if (img.x >= columnas.spec - 10 || img.x + img.ancho <= columnas.descripcion - 15) continue;
+    const centro = img.y + img.alto / 2;
+    let mejor: { banda: Banda; distancia: number } | null = null;
+    for (const banda of bandas) {
+      const distancia = Math.abs(centro - banda.renglon.y);
+      if (distancia <= 45 && (!mejor || distancia < mejor.distancia)) mejor = { banda, distancia };
+    }
+    if (!mejor) continue;
+    const lista = candidatas.get(mejor.banda) ?? [];
+    lista.push({ clave: img.clave, area: img.ancho * img.alto });
+    candidatas.set(mejor.banda, lista);
+  }
+  const resultado = new Map<Banda, string>();
+  for (const [banda, lista] of candidatas) {
+    lista.sort((a, b) => b.area - a.area);
+    resultado.set(banda, lista[0].clave);
+  }
+  return resultado;
 }
 
 /** "202611/16" → "2026-11-16"; "2026/11/16", "2026-11-16", "16/11/2026". */
@@ -587,7 +631,13 @@ export function leerPi(paginas: PaginaTexto[]): PiLeido {
     if (indiceTotal < 0) inicioPie = -1; // sin "Total" en esta página no hay pie
     const lineasTabla = inicioPie >= 0 ? bajoEncabezado.slice(0, inicioPie) : bajoEncabezado;
 
-    for (const banda of bandas(lineasTabla, columnas)) lineas.push(leerBanda(banda, columnas, lineas.length + 1));
+    const bandasPagina = bandas(lineasTabla, columnas);
+    const fotos = pagina.imagenes && pagina.imagenes.length > 0 ? repartirImagenes(bandasPagina, pagina.imagenes, columnas) : new Map<Banda, string>();
+    for (const banda of bandasPagina) {
+      const linea = leerBanda(banda, columnas, lineas.length + 1);
+      linea.imagenClave = fotos.get(banda) ?? null;
+      lineas.push(linea);
+    }
 
     if (inicioPie >= 0) {
       const finPie = indiceBalance >= 0 ? indiceBalance + 1 : indiceTotal + 1;
@@ -611,6 +661,15 @@ export function leerPi(paginas: PaginaTexto[]): PiLeido {
     } else {
       avisos.push(`La línea ${l.orden} (${l.cantidad} ${l.unidad ?? ""}, $${l.precioUsd}) no trae nombre en el PI: ponle uno.`);
     }
+  }
+
+  // Foto en celda combinada (tres medidas del mismo rodillo, una sola foto):
+  // la línea sin foto toma la de la vecina que se llama igual.
+  for (let i = 0; i < lineas.length; i++) {
+    const l = lineas[i];
+    if (l.imagenClave) continue;
+    const vecina = [lineas[i - 1], lineas[i + 1]].find((v) => v && v.imagenClave && v.descripcion.toLowerCase() === l.descripcion.toLowerCase());
+    if (vecina) l.imagenClave = vecina.imagenClave;
   }
 
   const totalUsd = totales?.totalUsd ?? null;
