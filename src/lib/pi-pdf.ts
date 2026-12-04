@@ -17,6 +17,8 @@ export interface LecturaPdf {
   paginas: PaginaTexto[];
   /** Fotos por clave (`p<página>_<id>`), ya en JPEG. */
   imagenes: Map<string, ImagenPdf>;
+  /** Para saber qué pasó con las fotos cuando "no jalan" (se muestra en pantalla). */
+  diagnostico: { imagenesEnPdf: number; chicas: number; errores: string[] };
 }
 
 /** Fotos más chicas que esto son logos / adornos, no el producto. */
@@ -165,6 +167,10 @@ export async function leerPdf(bytes: Uint8Array, { conImagenes = true, maxPagina
   const documento = await pdfjs.getDocument({ data: bytes, useSystemFonts: false, disableFontFace: true }).promise;
   const paginas: PaginaTexto[] = [];
   const imagenes = new Map<string, ImagenPdf>();
+  const diagnostico = { imagenesEnPdf: 0, chicas: 0, errores: [] as string[] };
+  const anotarError = (donde: string, e: unknown) => {
+    if (diagnostico.errores.length < 4) diagnostico.errores.push(`${donde}: ${e instanceof Error ? e.message : String(e)}`);
+  };
   try {
     const total = Math.min(documento.numPages, maxPaginas);
     for (let n = 1; n <= total; n++) {
@@ -196,19 +202,33 @@ export async function leerPdf(bytes: Uint8Array, { conImagenes = true, maxPagina
               const clave = `p${n}_${objId}`;
               if (fallidas.has(clave)) continue;
               if (!imagenes.has(clave)) {
+                diagnostico.imagenesEnPdf += 1;
                 try {
-                  const img = pagina.objs.get(objId) as { width: number; height: number; kind: number; data?: Uint8ClampedArray | Uint8Array } | null;
-                  if (!img || !img.data || img.width < LADO_MINIMO || img.height < LADO_MINIMO) {
+                  const img = pagina.objs.get(objId) as { width: number; height: number; kind: number; data?: Uint8ClampedArray | Uint8Array; bitmap?: unknown } | null;
+                  if (!img) {
+                    anotarError(`imagen ${clave}`, "pdfjs no la entregó");
+                    fallidas.add(clave);
+                    continue;
+                  }
+                  if (img.width < LADO_MINIMO || img.height < LADO_MINIMO) {
+                    diagnostico.chicas += 1;
+                    fallidas.add(clave);
+                    continue;
+                  }
+                  if (!img.data) {
+                    anotarError(`imagen ${clave} (${img.width}×${img.height})`, img.bitmap ? "vino como bitmap, no como pixeles" : "sin pixeles");
                     fallidas.add(clave);
                     continue;
                   }
                   const codificada = await aJpeg({ width: img.width, height: img.height, kind: img.kind, data: img.data });
                   if (!codificada) {
+                    anotarError(`imagen ${clave}`, `pixeles incompletos (${img.data.length} bytes para ${img.width}×${img.height}, tipo ${img.kind})`);
                     fallidas.add(clave);
                     continue;
                   }
                   imagenes.set(clave, codificada);
-                } catch {
+                } catch (e) {
+                  anotarError(`imagen ${clave}`, e);
                   fallidas.add(clave);
                   continue;
                 }
@@ -220,8 +240,9 @@ export async function leerPdf(bytes: Uint8Array, { conImagenes = true, maxPagina
               enPagina.push({ clave, x: ctm[4], y, ancho, alto });
             }
           }
-        } catch {
-          // Sin fotos no pasa nada: el PI se lee igual.
+        } catch (e) {
+          // Sin fotos no pasa nada: el PI se lee igual; se anota para la pantalla.
+          anotarError(`página ${n}`, e);
         }
       }
 
@@ -231,7 +252,7 @@ export async function leerPdf(bytes: Uint8Array, { conImagenes = true, maxPagina
   } finally {
     await documento.destroy();
   }
-  return { paginas, imagenes };
+  return { paginas, imagenes, diagnostico };
 }
 
 /** Solo el texto (para pruebas y para cuando no hacen falta fotos). */

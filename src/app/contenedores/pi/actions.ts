@@ -49,9 +49,11 @@ export async function leerPiAccion(formData: FormData): Promise<LecturaPi> {
 
   let pi: PiLeido;
   let fotos: Awaited<ReturnType<typeof leerPdf>>["imagenes"];
+  let diagnosticoFotos: Awaited<ReturnType<typeof leerPdf>>["diagnostico"];
   try {
     const lectura = await leerPdf(bytes);
     fotos = lectura.imagenes;
+    diagnosticoFotos = lectura.diagnostico;
     pi = leerPi(lectura.paginas);
   } catch (e) {
     return { error: `El archivo se guardó, pero no se pudo leer como PDF: ${e instanceof Error ? e.message : String(e)}` };
@@ -60,27 +62,42 @@ export async function leerPiAccion(formData: FormData): Promise<LecturaPi> {
   // Las fotos que cayeron en algún renglón se suben al bucket público de
   // productos (igual que las fotos de celular) y la línea se queda con su link.
   const claves = Array.from(new Set(pi.lineas.map((l) => l.imagenClave).filter((c): c is string => Boolean(c) && fotos.has(c!))));
+  const urls = new Map<string, string>();
+  const erroresSubida: string[] = [];
   if (claves.length > 0) {
     const carpeta = `pi/${crypto.randomUUID()}`;
-    const urls = new Map<string, string>();
-    let fallas = 0;
     for (let i = 0; i < claves.length; i += 6) {
       await Promise.all(
         claves.slice(i, i + 6).map(async (clave) => {
           const foto = fotos.get(clave)!;
           const rutaFoto = `${carpeta}/${clave.replace(/[^a-zA-Z0-9_-]/g, "")}.jpg`;
-          const { error } = await supabase.storage.from("productos").upload(rutaFoto, foto.jpeg, { contentType: "image/jpeg", upsert: true });
-          if (error) {
-            fallas += 1;
-            return;
+          try {
+            // Mismo bucket y misma forma que las fotos de Mercado Libre (`copiarImagenMl`).
+            const cuerpo = foto.jpeg.buffer.slice(foto.jpeg.byteOffset, foto.jpeg.byteOffset + foto.jpeg.byteLength) as ArrayBuffer;
+            const { error } = await supabase.storage.from("productos").upload(rutaFoto, cuerpo, { contentType: "image/jpeg" });
+            if (error) {
+              if (erroresSubida.length < 3) erroresSubida.push(error.message);
+              return;
+            }
+            urls.set(clave, supabase.storage.from("productos").getPublicUrl(rutaFoto).data.publicUrl);
+          } catch (e) {
+            if (erroresSubida.length < 3) erroresSubida.push(e instanceof Error ? e.message : String(e));
           }
-          urls.set(clave, supabase.storage.from("productos").getPublicUrl(rutaFoto).data.publicUrl);
         }),
       );
     }
     for (const linea of pi.lineas) linea.imagenUrl = linea.imagenClave ? (urls.get(linea.imagenClave) ?? null) : null;
-    if (fallas > 0) pi.avisos.push(`${fallas} foto${fallas === 1 ? "" : "s"} del PDF no se pudieron guardar; esos productos quedan sin foto (se la pones después).`);
   }
+  // Diagnóstico de fotos en la pantalla (4 dic, Isaac: "no me jalan"): dice
+  // cuántas trae el PDF, cuántas cayeron en un renglón y cuántas se guardaron.
+  const conFoto = pi.lineas.filter((l) => l.imagenUrl).length;
+  const partes = [`Fotos: el PDF trae ${diagnosticoFotos.imagenesEnPdf} imagen${diagnosticoFotos.imagenesEnPdf === 1 ? "" : "es"}`];
+  if (diagnosticoFotos.chicas > 0) partes.push(`${diagnosticoFotos.chicas} chica${diagnosticoFotos.chicas === 1 ? "" : "s"} (logos) se ignoran`);
+  partes.push(`${fotos.size} usable${fotos.size === 1 ? "" : "s"}`, `${claves.length} cayeron en algún renglón`, `${urls.size} guardada${urls.size === 1 ? "" : "s"}`, `${conFoto} de ${pi.lineas.length} líneas con foto`);
+  let textoFotos = partes.join(" · ") + ".";
+  if (diagnosticoFotos.errores.length > 0) textoFotos += ` Problemas al leerlas: ${diagnosticoFotos.errores.join(" | ")}.`;
+  if (erroresSubida.length > 0) textoFotos += ` Problemas al guardarlas: ${erroresSubida.join(" | ")}.`;
+  if (conFoto < pi.lineas.length || diagnosticoFotos.errores.length > 0 || erroresSubida.length > 0) pi.avisos.push(textoFotos);
   return { error: null, archivoRuta: ruta, archivoNombre: nombre, pi };
 }
 
