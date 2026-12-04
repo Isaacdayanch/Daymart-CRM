@@ -48,7 +48,112 @@ async function aJpeg(imagen: { width: number; height: number; kind: number; data
   return { jpeg, ancho: imagen.width, alto: imagen.height };
 }
 
+/**
+ * pdfjs está pensado para el navegador: al cargarse crea un `DOMMatrix` y en
+ * Node intenta tomarlo de `@napi-rs/canvas` (dependencia opcional con binario).
+ * En Vercel ese paquete no viaja con la función y pdfjs tronaba al cargarse
+ * ("DOMMatrix is not defined", 4 dic). Como aquí NO dibujamos nada (solo texto
+ * y las fotos crudas), basta con versiones mínimas de esas tres clases.
+ */
+function prepararEntornoNode() {
+  const g = globalThis as unknown as Record<string, unknown>;
+  if (typeof g.DOMMatrix === "undefined") {
+    class MatrizMinima {
+      a = 1;
+      b = 0;
+      c = 0;
+      d = 1;
+      e = 0;
+      f = 0;
+      readonly is2D = true;
+      constructor(init?: number[] | MatrizMinima) {
+        if (Array.isArray(init) && init.length >= 6) [this.a, this.b, this.c, this.d, this.e, this.f] = init;
+        else if (init instanceof MatrizMinima) Object.assign(this, { a: init.a, b: init.b, c: init.c, d: init.d, e: init.e, f: init.f });
+      }
+      get isIdentity() {
+        return this.a === 1 && this.b === 0 && this.c === 0 && this.d === 1 && this.e === 0 && this.f === 0;
+      }
+      private static producto(m: MatrizMinima, n: MatrizMinima) {
+        return new MatrizMinima([m.a * n.a + m.b * n.c, m.a * n.b + m.b * n.d, m.c * n.a + m.d * n.c, m.c * n.b + m.d * n.d, m.e * n.a + m.f * n.c + n.e, m.e * n.b + m.f * n.d + n.f]);
+      }
+      private tomar(m: MatrizMinima) {
+        Object.assign(this, { a: m.a, b: m.b, c: m.c, d: m.d, e: m.e, f: m.f });
+        return this;
+      }
+      multiply(otra: MatrizMinima) {
+        return MatrizMinima.producto(otra, this);
+      }
+      multiplySelf(otra: MatrizMinima) {
+        return this.tomar(MatrizMinima.producto(otra, this));
+      }
+      preMultiplySelf(otra: MatrizMinima) {
+        return this.tomar(MatrizMinima.producto(this, otra));
+      }
+      translate(x = 0, y = 0) {
+        return new MatrizMinima(this).translateSelf(x, y);
+      }
+      translateSelf(x = 0, y = 0) {
+        return this.multiplySelf(new MatrizMinima([1, 0, 0, 1, x, y]));
+      }
+      scale(x = 1, y = x) {
+        return new MatrizMinima(this).scaleSelf(x, y);
+      }
+      scaleSelf(x = 1, y = x) {
+        return this.multiplySelf(new MatrizMinima([x, 0, 0, y, 0, 0]));
+      }
+      inverse() {
+        return new MatrizMinima(this).invertSelf();
+      }
+      invertSelf() {
+        const det = this.a * this.d - this.b * this.c;
+        if (!det) return this.tomar(new MatrizMinima([NaN, NaN, NaN, NaN, NaN, NaN]));
+        return this.tomar(new MatrizMinima([this.d / det, -this.b / det, -this.c / det, this.a / det, (this.c * this.f - this.d * this.e) / det, (this.b * this.e - this.a * this.f) / det]));
+      }
+      toFloat32Array() {
+        return new Float32Array([this.a, this.b, this.c, this.d, this.e, this.f]);
+      }
+    }
+    g.DOMMatrix = MatrizMinima;
+  }
+  if (typeof g.ImageData === "undefined") {
+    g.ImageData = class ImageDataMinima {
+      readonly colorSpace = "srgb";
+      data: Uint8ClampedArray;
+      width: number;
+      height: number;
+      constructor(datos: Uint8ClampedArray | number, ancho: number, alto?: number) {
+        if (typeof datos === "number") {
+          this.width = datos;
+          this.height = ancho;
+          this.data = new Uint8ClampedArray(datos * ancho * 4);
+        } else {
+          this.data = datos;
+          this.width = ancho;
+          this.height = alto ?? datos.length / (4 * ancho);
+        }
+      }
+    };
+  }
+  if (typeof g.Path2D === "undefined") {
+    // Solo se usa al dibujar; aquí nunca se dibuja.
+    g.Path2D = class Path2DMinima {
+      addPath() {}
+      closePath() {}
+      moveTo() {}
+      lineTo() {}
+      bezierCurveTo() {}
+      quadraticCurveTo() {}
+      arc() {}
+      arcTo() {}
+      ellipse() {}
+      rect() {}
+      roundRect() {}
+    };
+  }
+}
+
 export async function leerPdf(bytes: Uint8Array, { conImagenes = true, maxPaginas = 40 }: { conImagenes?: boolean; maxPaginas?: number } = {}): Promise<LecturaPdf> {
+  prepararEntornoNode();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const documento = await pdfjs.getDocument({ data: bytes, useSystemFonts: false, disableFontFace: true }).promise;
   const paginas: PaginaTexto[] = [];
