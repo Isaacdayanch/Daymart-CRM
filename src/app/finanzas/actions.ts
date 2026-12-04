@@ -902,9 +902,11 @@ export async function registrarMovimientoPrestamista(formData: FormData) {
     return { error: `Se guardó en Finanzas, pero no se pudo ligar al prestamista: ${errorPrestamista.message}` };
   }
 
+  // Refresca también Cuentas, Balance y el inicio: antes solo Prestamistas,
+  // Resumen y Movimientos, así que el saldo salía viejo si Isaac entraba a
+  // Balance o a una cuenta justo después de pagar un préstamo.
   revalidatePath("/finanzas/prestamistas");
-  revalidatePath("/finanzas");
-  revalidatePath("/finanzas/movimientos");
+  revalidarFinanzas();
   return { error: null };
 }
 
