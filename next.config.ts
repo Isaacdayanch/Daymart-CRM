@@ -4,6 +4,11 @@ const nextConfig: NextConfig = {
   // pdfjs (lectura del PI del proveedor) se carga tal cual desde node_modules
   // en el servidor; empaquetado se rompe (worker / módulos .mjs).
   serverExternalPackages: ["pdfjs-dist"],
+  // Y sus dos archivos viajan con la función de Vercel aunque pdfjs los
+  // cargue de forma dinámica (si no, "Cannot find module …/pdf.worker.mjs").
+  outputFileTracingIncludes: {
+    "/contenedores/pi": ["./node_modules/pdfjs-dist/legacy/build/pdf.mjs", "./node_modules/pdfjs-dist/legacy/build/pdf.worker.mjs"],
+  },
   images: {
     remotePatterns: [
       {

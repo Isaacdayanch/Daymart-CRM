@@ -155,6 +155,13 @@ function prepararEntornoNode() {
 export async function leerPdf(bytes: Uint8Array, { conImagenes = true, maxPaginas = 40 }: { conImagenes?: boolean; maxPaginas?: number } = {}): Promise<LecturaPdf> {
   prepararEntornoNode();
   const pdfjs = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  // pdfjs trabaja con un "worker" aparte; en Node lo carga él mismo con un
+  // import dinámico de `pdf.worker.mjs` que el empaquetado de Vercel no
+  // rastrea ("Cannot find module …/pdf.worker.mjs", 4 dic). Cargándolo aquí
+  // con su nombre fijo el archivo sí viaja con la función y pdfjs lo usa
+  // directo (`globalThis.pdfjsWorker`) sin buscarlo en disco.
+  const g = globalThis as unknown as { pdfjsWorker?: unknown };
+  if (!g.pdfjsWorker) g.pdfjsWorker = await import("pdfjs-dist/legacy/build/pdf.worker.mjs");
   const documento = await pdfjs.getDocument({ data: bytes, useSystemFonts: false, disableFontFace: true }).promise;
   const paginas: PaginaTexto[] = [];
   const imagenes = new Map<string, ImagenPdf>();
