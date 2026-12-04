@@ -1,6 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
+  // pdfjs (lectura del PI del proveedor) se carga tal cual desde node_modules
+  // en el servidor; empaquetado se rompe (worker / módulos .mjs).
+  serverExternalPackages: ["pdfjs-dist"],
   images: {
     remotePatterns: [
       {

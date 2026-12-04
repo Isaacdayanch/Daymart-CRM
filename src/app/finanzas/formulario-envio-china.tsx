@@ -29,18 +29,38 @@ type ModoComision = "DESPUES" | "PORCENTAJE" | "MONTO" | "NETO";
 /** Un solo formulario para mandar dinero a un proveedor chino (casi siempre
  * a través de Jaime). Si la comisión no se sabe todavía, queda un pendiente
  * ámbar y se completa cuando llega el recibo. */
-export function FormularioEnvioChina({ cuentas, datos, facturas, cuentaInicial }: { cuentas: CuentaFinanciera[]; datos: DatosChina; facturas: FacturaAbierta[]; cuentaInicial?: string }) {
+export function FormularioEnvioChina({
+  cuentas,
+  datos,
+  facturas,
+  cuentaInicial,
+  contenedorInicial,
+  proveedorInicial,
+  dolaresIniciales,
+  alRegistrar,
+}: {
+  cuentas: CuentaFinanciera[];
+  datos: DatosChina;
+  facturas: FacturaAbierta[];
+  cuentaInicial?: string;
+  /** Desde la pantalla de un contenedor (PI, 0064): contenedor, proveedor y
+   * dólares ya elegidos, para registrar el anticipo sin volver a buscarlos. */
+  contenedorInicial?: string;
+  proveedorInicial?: string;
+  dolaresIniciales?: string;
+  alRegistrar?: () => void;
+}) {
   const router = useRouter();
   const opcionesCuentas = cuentas.map((c) => ({ value: c.id, label: c.nombre }));
   const [cuentaOrigen, setCuentaOrigen] = useState(cuentas.some((c) => c.id === cuentaInicial) ? cuentaInicial! : (opcionesCuentas[0]?.value ?? ""));
   const [via, setVia] = useState<"PUENTE" | "DIRECTO">("PUENTE");
   const [cuentaPuente, setCuentaPuente] = useState(opcionesCuentas.find((c) => c.value !== cuentaOrigen)?.value ?? "");
   const [monto, setMonto] = useState("");
-  const [proveedor, setProveedor] = useState("");
+  const [proveedor, setProveedor] = useState(proveedorInicial ?? "");
   const [moneda, setMoneda] = useState<Moneda>("USD");
-  const [contenedorId, setContenedorId] = useState("");
+  const [contenedorId, setContenedorId] = useState(contenedorInicial ?? "");
   const [abonoId, setAbonoId] = useState("");
-  const [dolares, setDolares] = useState("");
+  const [dolares, setDolares] = useState(dolaresIniciales ?? "");
   const [modo, setModo] = useState<ModoComision>("DESPUES");
   const [valor, setValor] = useState("");
   const [facturaId, setFacturaId] = useState("");
@@ -98,6 +118,7 @@ export function FormularioEnvioChina({ cuentas, datos, facturas, cuentaInicial }
           setNotas("");
           setFacturaId("");
           router.refresh();
+          alRegistrar?.();
         }
       }}
       className="mt-4 space-y-3"

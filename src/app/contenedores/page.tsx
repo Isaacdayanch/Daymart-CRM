@@ -61,6 +61,9 @@ export default async function ListaContenedores() {
               <Link href="/papelera" className="text-sm font-medium text-zinc-500 hover:text-zinc-900">
                 Papelera
               </Link>
+              <Link href="/contenedores/pi" className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
+                Subir PI del proveedor
+              </Link>
               <Link
                 href="/contenedores/nuevo"
                 className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700"

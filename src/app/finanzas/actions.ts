@@ -1214,6 +1214,11 @@ export async function mandarDineroChina(formData: FormData) {
   }
   revalidarFinanzas();
   revalidatePath("/finanzas/proveedores");
+  // El pago también se ve en el contenedor (abonos, semáforo del anticipo del PI).
+  if (contenedorId) {
+    revalidatePath(`/contenedores/${contenedorId}`);
+    revalidatePath("/contenedores");
+  }
   return { error: null, pendiente: comisionPesos === null };
 }
 

@@ -227,6 +227,8 @@ export interface Producto {
   codigo_ml?: string | null;
   /** Urgencia para el planeador de contenedores (migración 0059). null = NORMAL. */
   prioridad?: PrioridadProducto | null;
+  /** Línea del PI del proveedor de la que salió este producto (migración 0064). */
+  pedido_linea_id?: string | null;
   orden: number;
   creado_en: string;
   actualizado_en: string;
@@ -810,4 +812,61 @@ export interface MensajeDirector {
   respuesta: string | null;
   error: string | null;
   atendido_en: string | null;
+}
+
+// ---------- Pedidos a China: PI del proveedor (migración 0064) ----------
+
+export type TipoPedidoChina = "CONTENEDOR" | "MAESTRO";
+
+/** Un PI (proforma invoice) subido al CRM. Hoy uno por contenedor; el PI
+ * maestro (del que el proveedor saca los de cada contenedor) es la fase 3. */
+export interface PedidoChina {
+  id: string;
+  tipo: TipoPedidoChina;
+  numero: string | null;
+  /** AAAA-MM-DD. */
+  fecha: string | null;
+  proveedor: string | null;
+  contacto: string | null;
+  total_usd: number;
+  anticipo_pct: number | null;
+  anticipo_usd: number | null;
+  credito_dias: number | null;
+  condiciones: string | null;
+  cbm_total: number | null;
+  peso_total_kg: number | null;
+  archivo_ruta: string | null;
+  archivo_nombre: string | null;
+  contenedor_id: string | null;
+  pedido_padre_id: string | null;
+  extras: { texto: string; monto_usd: number | null; cbm: number | null; peso_kg: number | null }[];
+  notas: string | null;
+  creado_en: string;
+  actualizado_en: string;
+}
+
+/** Un renglón del PI tal cual lo leyó el sistema. */
+export interface PedidoChinaLinea {
+  id: string;
+  pedido_id: string;
+  orden: number;
+  codigo_proveedor: string | null;
+  ubicacion: string | null;
+  nota: string | null;
+  descripcion: string;
+  spec: string | null;
+  piezas_por_caja: number | null;
+  cantidad: number;
+  unidad: string | null;
+  precio_usd: number;
+  importe_usd: number;
+  cartones: number | null;
+  peso_carton_kg: number | null;
+  largo_cm: number | null;
+  ancho_cm: number | null;
+  alto_cm: number | null;
+  cbm: number | null;
+  peso_kg: number | null;
+  colores: { nombre: string; cantidad: number }[] | null;
+  creado_en: string;
 }

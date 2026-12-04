@@ -16,6 +16,7 @@ import { formatoFecha, formatoPesos } from "@/lib/formato";
 import { obtenerPerfilActual } from "@/lib/perfil";
 import { saldoProveedor, proveedoresConDeuda } from "@/lib/calculos-socios-deuda";
 import { estadoGasto } from "@/lib/pagos-gastos";
+import { ultimosPagosPorProveedor } from "@/lib/ultimos-pagos";
 import { Logo } from "@/components/logo";
 import { MenuMas } from "../../menu-mas";
 import {
@@ -24,6 +25,8 @@ import {
   type DocumentoContenedor,
   type MovimientoDeudaProveedor,
   type PagoGastoContenedor,
+  type PedidoChina,
+  type PedidoChinaLinea,
   type HistorialEstado,
   type MovimientoStock,
   type PagoMercancia,
@@ -42,6 +45,7 @@ import { cargarCodigosMl, codigosMlDesde } from "@/lib/etiquetas";
 import { BotonRecalcularCosto } from "./boton-recalcular-costo";
 import { AjusteDiferencia } from "./ajuste-diferencia";
 import { Historial } from "./historial";
+import { PiContenedor, type LineaPiPantalla } from "./pi-contenedor";
 
 export default async function DetalleContenedor({
   params,
@@ -66,6 +70,8 @@ export default async function DetalleContenedor({
     { data: pagosGastosTodos },
     { data: cuentas },
     { data: movimientosDeuda },
+    { data: pedidoPi },
+    ultimosPagos,
   ] = await Promise.all([
     obtenerPerfilActual(),
     supabase.from("contenedores").select("*").eq("id", id).maybeSingle<Contenedor>(),
@@ -112,6 +118,9 @@ export default async function DetalleContenedor({
     supabase.from("pagos_gastos_contenedor").select("*").order("fecha", { ascending: true }).returns<PagoGastoContenedor[]>(),
     supabase.from("cuentas_financieras").select("*").is("eliminado_en", null).order("nombre").returns<CuentaFinanciera[]>(),
     supabase.from("movimientos_deuda_proveedor").select("*").returns<MovimientoDeudaProveedor[]>(),
+    // PI del proveedor (0064): sin el SQL la consulta falla y simplemente no hay tarjeta.
+    supabase.from("pedidos_china").select("*").eq("contenedor_id", id).order("creado_en", { ascending: false }).limit(1).maybeSingle<PedidoChina>(),
+    ultimosPagosPorProveedor(supabase).catch(() => ({})),
   ]);
   if (!contenedor) notFound();
   const verDinero = perfil?.rol !== "operadora";
@@ -145,6 +154,24 @@ export default async function DetalleContenedor({
 
   const { fabricas, proveedores, categorias } = await obtenerSugerenciasCatalogo(supabase);
   const marcas = await obtenerMarcas(supabase).catch(() => []);
+
+  // Líneas del PI con los productos del contenedor que salieron de cada una,
+  // y el link firmado (10 min) al PDF guardado en el bucket privado.
+  let lineasPi: LineaPiPantalla[] = [];
+  let urlPi: string | null = null;
+  if (pedidoPi) {
+    const [{ data: lineas }, firmado] = await Promise.all([
+      supabase.from("pedidos_china_lineas").select("*").eq("pedido_id", pedidoPi.id).order("orden").returns<PedidoChinaLinea[]>(),
+      pedidoPi.archivo_ruta ? supabase.storage.from("documentos").createSignedUrl(pedidoPi.archivo_ruta, 60 * 10) : Promise.resolve(null),
+    ]);
+    urlPi = firmado?.data?.signedUrl ?? null;
+    lineasPi = (lineas ?? []).map((l) => ({
+      ...l,
+      productos: listaProductos.filter((p) => p.pedido_linea_id === l.id).map((p) => ({ id: p.id, sku: p.sku, nombre: p.nombre, cantidad: p.cantidad })),
+    }));
+  }
+  const pagadoUsdPi = listaAbonos.filter((a) => a.pagado).reduce((s, a) => s + a.monto_dolares, 0);
+  const pendienteUsdPi = listaAbonos.filter((a) => !a.pagado).reduce((s, a) => s + a.monto_dolares, 0);
 
   const cbmTotal = cbmTotalContenedor(listaProductos);
   const ocupacion = ocupacionContenedor(contenedor, listaProductos);
@@ -247,6 +274,30 @@ export default async function DetalleContenedor({
         )}
 
         {verDinero && <ConfiguracionCosto contenedorId={contenedor.id} base={base} estado={contenedor.estado} terminadaEn={contenedor.configuracion_terminada_en ?? null} />}
+
+        {verDinero && pedidoPi && (
+          <PiContenedor
+            contenedorId={contenedor.id}
+            contenedorNumero={contenedor.numero}
+            pedido={pedidoPi}
+            lineas={lineasPi}
+            urlArchivo={urlPi}
+            pagadoUsd={pagadoUsdPi}
+            pendienteUsd={pendienteUsdPi}
+            cuentas={cuentas ?? []}
+            ultimos={ultimosPagos}
+            abonosPendientes={listaAbonos.filter((a) => !a.pagado).map((a) => ({ id: a.id, contenedor_id: a.contenedor_id, monto_dolares: a.monto_dolares, fecha_limite: a.fecha_limite }))}
+            fabrica={contenedor.fabrica_principal}
+          />
+        )}
+        {verDinero && !pedidoPi && contenedor.estado === "CONFIGURANDOSE" && (
+          <p className="-mt-3 text-xs text-zinc-500">
+            ¿Ya tienes el PI del proveedor de este contenedor?{" "}
+            <Link href={`/contenedores/pi?contenedor=${contenedor.id}`} className="font-medium text-zinc-700 underline hover:text-zinc-900">
+              Súbelo y de ahí se llenan los productos →
+            </Link>
+          </p>
+        )}
 
         {verDinero && hayEstimados && (
           <p className="-mt-3 text-xs text-amber-800">
