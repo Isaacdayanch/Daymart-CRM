@@ -19,6 +19,7 @@ export default function Login() {
           action={async (formData) => {
             setEnviando(true);
             setError(null);
+            formData.set("siguiente", new URLSearchParams(window.location.search).get("siguiente") ?? "");
             const resultado = await iniciarSesion(formData);
             if (resultado?.error) {
               setError(resultado.error);

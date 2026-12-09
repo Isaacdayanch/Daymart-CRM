@@ -20,6 +20,7 @@ import { nombreArchivoSeguro, numero, texto } from "@/lib/form-helpers";
 import { completarColumnasOmitidas, insertarMovimientosStock } from "@/lib/movimientos-stock";
 import { valorPendienteChinaPagado } from "@/lib/calculos-pendientes";
 import { formatoPesos } from "@/lib/formato";
+import { sincronizarCajasContenedor, textoResultadoCajas } from "@/lib/wms-cajas";
 import {
   ESTADOS_CONTENEDOR,
   type Contenedor,
@@ -515,9 +516,27 @@ export async function terminarConfiguracion(contenedorId: string): Promise<{ err
   const supabase = await createClient();
   const { error } = await supabase.from("contenedores").update({ configuracion_terminada_en: new Date().toISOString() }).eq("id", contenedorId);
   if (error) return { error: /configuracion_terminada_en/.test(error.message) ? "Falta correr el SQL 0052 en Supabase para poder marcar el contenedor como terminado." : error.message };
+  // WMS (0065): al cerrar el contenedor se crean solas las etiquetas QR de
+  // cada caja, para mandárselas al proveedor. Si algo falla (o falta el SQL),
+  // el contenedor sí queda terminado; la tarjeta de etiquetas lo dice.
+  try {
+    await sincronizarCajasContenedor(supabase, contenedorId);
+  } catch {
+    // sin etiquetas por ahora; se pueden crear con el botón de la tarjeta
+  }
   revalidatePath(`/contenedores/${contenedorId}`);
   revalidatePath("/contenedores/productos");
   return { error: null };
+}
+
+/** WMS (0065): crea / actualiza las etiquetas QR de las cajas del contenedor. */
+export async function generarEtiquetasCajas(contenedorId: string): Promise<{ error: string | null; mensaje: string | null }> {
+  const supabase = await createClient();
+  const resultado = await sincronizarCajasContenedor(supabase, contenedorId);
+  revalidatePath(`/contenedores/${contenedorId}`);
+  revalidatePath(`/contenedores/${contenedorId}/cajas`);
+  if (resultado.error) return { error: resultado.error, mensaje: null };
+  return { error: null, mensaje: textoResultadoCajas(resultado) };
 }
 
 export async function reabrirConfiguracion(contenedorId: string): Promise<{ error: string | null }> {

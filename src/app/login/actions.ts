@@ -16,6 +16,9 @@ export async function iniciarSesion(formData: FormData) {
     return { error: "Correo o contraseña incorrectos." };
   }
 
+  const siguiente = formData.get("siguiente");
+  // Solo rutas internas ("/w/DM-16-0012"), nunca a otro sitio.
+  if (typeof siguiente === "string" && /^\/(?!\/)[\w\-/.%]*$/.test(siguiente)) redirect(siguiente);
   redirect("/");
 }
 

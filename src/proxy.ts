@@ -16,7 +16,8 @@ const RUTAS_PUBLICAS = ["/login", "/sin-acceso", "/api/respaldo", "/api/director
 // match del inventario real) — las páginas mismas esconden los números de
 // dinero cuando el rol es operadora. Lo que NO puede tocar: crear
 // contenedores nuevos, usuarios, ni la papelera.
-const RUTAS_OPERADORA = ["/", "/stock", "/contenedores"];
+// "/w/<código>" es lo que abre el QR de una caja (WMS, 0065): la bodega lo escanea.
+const RUTAS_OPERADORA = ["/", "/stock", "/contenedores", "/w"];
 const RUTAS_BLOQUEADAS_OPERADORA = ["/contenedores/nuevo", "/contenedores/planeador", "/contenedores/pi", "/usuarios", "/papelera"];
 
 // Velocidad (Isaac, 20 oct: "está muy lento"). Este "portero" corre en CADA
@@ -104,6 +105,9 @@ export async function proxy(request: NextRequest) {
     if (coincide(pathname, RUTAS_PUBLICAS)) return response;
     const url = request.nextUrl.clone();
     url.pathname = "/login";
+    url.search = "";
+    // Al entrar, regresa a donde iba (ej. la caja que se escaneó con el QR).
+    if (pathname !== "/") url.searchParams.set("siguiente", pathname);
     return NextResponse.redirect(url);
   }
 

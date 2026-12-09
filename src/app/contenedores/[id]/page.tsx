@@ -46,6 +46,8 @@ import { BotonRecalcularCosto } from "./boton-recalcular-costo";
 import { AjusteDiferencia } from "./ajuste-diferencia";
 import { Historial } from "./historial";
 import { PiContenedor, type LineaPiPantalla } from "./pi-contenedor";
+import { EtiquetasCajas } from "./etiquetas-cajas";
+import { planearCajas, type WmsCaja } from "@/lib/wms-cajas";
 
 export default async function DetalleContenedor({
   params,
@@ -72,6 +74,7 @@ export default async function DetalleContenedor({
     { data: movimientosDeuda },
     { data: pedidoPi },
     ultimosPagos,
+    { data: cajasWms, error: errorCajasWms },
   ] = await Promise.all([
     obtenerPerfilActual(),
     supabase.from("contenedores").select("*").eq("id", id).maybeSingle<Contenedor>(),
@@ -121,6 +124,8 @@ export default async function DetalleContenedor({
     // PI del proveedor (0064): sin el SQL la consulta falla y simplemente no hay tarjeta.
     supabase.from("pedidos_china").select("*").eq("contenedor_id", id).order("creado_en", { ascending: false }).limit(1).maybeSingle<PedidoChina>(),
     ultimosPagosPorProveedor(supabase).catch(() => ({})),
+    // WMS (0065): etiquetas QR de las cajas. Sin el SQL la consulta falla y la tarjeta lo dice.
+    supabase.from("wms_cajas").select("*").eq("contenedor_id", id).returns<WmsCaja[]>(),
   ]);
   if (!contenedor) notFound();
   const verDinero = perfil?.rol !== "operadora";
@@ -212,6 +217,11 @@ export default async function DetalleContenedor({
       if (saldo > 0.01) deudasAbiertas.push({ proveedor, moneda, saldo });
     }
   }
+  // WMS: cuántas cajas tienen etiqueta y si los productos cambiaron desde entonces.
+  const cajasVivas = (cajasWms ?? []).filter((c) => !c.anulada_en);
+  const planCajas = planearCajas(contenedor.numero, listaProductos, cajasWms ?? []);
+  const hayCambiosCajas = cajasVivas.length > 0 && (planCajas.crear.length + planCajas.actualizar.length + planCajas.anular.length > 0);
+
   const conceptosPagados = {
     flete: estadoGasto(contenedor, "FLETE", pagosGastos) === "PAGADO",
     aduana: estadoGasto(contenedor, "ADUANA", pagosGastos) === "PAGADO",
@@ -298,6 +308,18 @@ export default async function DetalleContenedor({
             </Link>
           </p>
         )}
+
+        {(cajasVivas.length > 0 || contenedor.estado !== "RECIBIDO_BODEGA") && <EtiquetasCajas
+          contenedorId={contenedor.id}
+          totalCajas={cajasVivas.length}
+          productosConCajas={new Set(cajasVivas.map((c) => c.producto_id)).size}
+          cajasSegunProductos={planCajas.totalVivas}
+          hayCambios={hayCambiosCajas}
+          terminada={Boolean(contenedor.configuracion_terminada_en) || contenedor.estado !== "CONFIGURANDOSE"}
+          faltaSql={Boolean(errorCajasWms && /wms_cajas/.test(errorCajasWms.message))}
+          sinPiezasPorCaja={planCajas.sinPiezasPorCaja}
+          puedeEditar={verDinero}
+        />}
 
         {verDinero && hayEstimados && (
           <p className="-mt-3 text-xs text-amber-800">
