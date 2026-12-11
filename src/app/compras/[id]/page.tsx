@@ -28,7 +28,9 @@ export default async function DetalleOrden({ params }: { params: Promise<{ id: s
   const vencida = Boolean(entrega?.vencida);
   const bodega = (bodegas ?? []).find((b) => b.id === orden.bodega_id);
   const condiciones = CONDICIONES_PAGO.find((c) => c.valor === orden.condiciones_pago)?.etiqueta ?? orden.condiciones_pago;
-  const editable = orden.estado === "PEDIDA" && lineas.every((l) => l.cantidad_recibida <= 0);
+  // Se edita en cualquier estado menos cancelada (Isaac, 11 dic: "incluso
+  // cuando ya la recibí"); con mercancía recibida el stock se ajusta solo.
+  const editable = orden.estado !== "CANCELADA";
   // "Como la última vez": la cuenta del pago más reciente a este proveedor
   // (en cualquiera de sus órdenes) se propone; si nunca le has pagado, hay
   // que elegirla.
@@ -79,7 +81,7 @@ export default async function DetalleOrden({ params }: { params: Promise<{ id: s
             {condiciones}
             {orden.condiciones_pago === "CREDITO" && orden.dias_credito ? ` ${orden.dias_credito} días` : ""}
           </p>
-          {orden.notas && <p className="mt-1 text-sm text-zinc-500">{orden.notas}</p>}
+          {orden.notas && <p className="mt-1 whitespace-pre-line text-sm text-zinc-500">{orden.notas}</p>}
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link href={`/compras/${orden.id}/imprimir`} className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
@@ -93,16 +95,15 @@ export default async function DetalleOrden({ params }: { params: Promise<{ id: s
           >
             Mandar por WhatsApp
           </a>
-          {editable ? (
+          {editable && (
             <Link href={`/compras/${orden.id}/editar`} className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
               Editar
             </Link>
-          ) : (
-            orden.estado !== "CANCELADA" && (
-              <a href="#corregir-costo" className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
-                Corregir precios
-              </a>
-            )
+          )}
+          {editable && piezasRecibidas > 0 && (
+            <a href="#corregir-costo" className="rounded-lg border border-zinc-300 bg-white px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-50">
+              Corregir precios
+            </a>
           )}
         </div>
       </div>

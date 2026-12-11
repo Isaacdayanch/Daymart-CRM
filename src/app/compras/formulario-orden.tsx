@@ -31,6 +31,10 @@ interface Linea {
   cantidad: number;
   precioUnitario: number;
   nuevo: { marcaId: string | null; categoria: string | null } | null;
+  /** Al editar: id de la línea que ya existe en la orden (null = la acabas de agregar). */
+  lineaId: string | null;
+  /** Piezas que ya entraron a Stock con esta línea (solo al editar una orden recibida). */
+  cantidadRecibida: number;
 }
 
 const NUEVO_PROVEEDOR = "__nuevo__";
@@ -86,7 +90,7 @@ export function FormularioOrden({
   const [notas, setNotas] = useState(inicial?.orden.notas ?? "");
 
   const [lineas, setLineas] = useState<Linea[]>(
-    (inicial?.lineas ?? []).map((l) => ({ id: l.id, sku: l.sku, nombre: l.nombre, imagenUrl: l.imagen_url, piezasPorCaja: l.piezas_por_caja, cantidad: l.cantidad, precioUnitario: l.precio_unitario, nuevo: null })),
+    (inicial?.lineas ?? []).map((l) => ({ id: l.id, sku: l.sku, nombre: l.nombre, imagenUrl: l.imagen_url, piezasPorCaja: l.piezas_por_caja, cantidad: l.cantidad, precioUnitario: l.precio_unitario, nuevo: null, lineaId: l.id, cantidadRecibida: l.cantidad_recibida })),
   );
   const [archivos, setArchivos] = useState<Map<string, File>>(new Map());
 
@@ -110,6 +114,7 @@ export function FormularioOrden({
 
   const opcionActual = opciones.find((o) => o.sku === sku);
   const skusEnLineas = useMemo(() => new Set(lineas.map((l) => l.sku)), [lineas]);
+  const yaRecibio = Boolean(inicial && (inicial.orden.estado !== "PEDIDA" || inicial.lineas.some((l) => l.cantidad_recibida > 0)));
   const nMarca = marcas.find((m) => m.id === nMarcaId);
   const nSkuAuto = useMemo(() => {
     const base = nMarca ? skuNuevo(nMarca.codigo, nNombre, nVariante) : skuSugerido(nCategoria, nNombre);
@@ -171,7 +176,7 @@ export function FormularioOrden({
         setError(`"${opcionActual.nombre}" ya está en la orden: cámbiale las piezas o el precio directo en la lista de abajo.`);
         return;
       }
-      setLineas((prev) => [...prev, { id: crypto.randomUUID(), sku: opcionActual.sku, nombre: opcionActual.nombre, imagenUrl: opcionActual.imagenUrl, piezasPorCaja: opcionActual.piezasPorCaja || 1, cantidad: cant, precioUnitario: precioNum, nuevo: null }]);
+      setLineas((prev) => [...prev, { id: crypto.randomUUID(), sku: opcionActual.sku, nombre: opcionActual.nombre, imagenUrl: opcionActual.imagenUrl, piezasPorCaja: opcionActual.piezasPorCaja || 1, cantidad: cant, precioUnitario: precioNum, nuevo: null, lineaId: null, cantidadRecibida: 0 }]);
     } else {
       if (!nNombre.trim()) {
         setError("Ponle nombre al producto nuevo.");
@@ -197,6 +202,8 @@ export function FormularioOrden({
           cantidad: cant,
           precioUnitario: precioNum,
           nuevo: { marcaId: nMarcaId || null, categoria: nCategoria.trim() || null },
+          lineaId: null,
+          cantidadRecibida: 0,
         },
       ]);
     }
@@ -240,7 +247,7 @@ export function FormularioOrden({
     fd.set("notas", notas);
     fd.set(
       "lineas",
-      JSON.stringify(lineas.map((l) => ({ sku: l.sku, nombre: l.nombre, imagenUrl: l.nuevo ? null : l.imagenUrl, piezasPorCaja: l.piezasPorCaja, cantidad: l.cantidad, precioUnitario: l.precioUnitario, nuevo: l.nuevo }))),
+      JSON.stringify(lineas.map((l) => ({ sku: l.sku, nombre: l.nombre, imagenUrl: l.nuevo ? null : l.imagenUrl, piezasPorCaja: l.piezasPorCaja, cantidad: l.cantidad, precioUnitario: l.precioUnitario, nuevo: l.nuevo, lineaId: l.lineaId }))),
     );
     for (const l of lineas) {
       const archivo = l.nuevo ? archivos.get(l.sku) : undefined;
@@ -318,6 +325,17 @@ export function FormularioOrden({
       <div className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-semibold text-zinc-900">Productos</h3>
+          {yaRecibio && (
+            <div className="mt-2 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900">
+              <p className="font-medium">Esta orden ya tiene mercancía recibida: el stock se ajusta solo con lo que cambies.</p>
+              <ul className="mt-1 list-disc space-y-0.5 pl-4 text-sky-800">
+                <li>Si cambias las piezas de un producto ya recibido completo, lo recibido y su entrada en Stock quedan en las piezas nuevas.</li>
+                <li>Si cambias el precio o el flete, se corrige el costo de las piezas que ya entraron.</li>
+                <li>Si quitas un producto, sus piezas salen del stock; si agregas uno{inicial?.orden.estado === "RECIBIDA" ? ", entra al stock de una vez" : ", queda por recibir"}.</li>
+                <li>Si ya vendiste piezas de algo que quieres bajar o quitar, no se deja (el stock quedaría en negativo).</li>
+              </ul>
+            </div>
+          )}
           <div className="flex gap-1 rounded-full bg-zinc-100 p-0.5 text-xs">
             {(
               [
@@ -580,7 +598,13 @@ function LineaEditable({ linea, onCambiar, onQuitar }: { linea: Linea; onCambiar
             {linea.nombre}
             {linea.nuevo && <span className="ml-2 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">nuevo</span>}
           </p>
-          <p className="font-mono text-xs text-zinc-400">{linea.sku}</p>
+          <p className="font-mono text-xs text-zinc-400">
+            {linea.sku}
+            {linea.cantidadRecibida > 0 && <span className="ml-2 rounded-full bg-emerald-50 px-2 py-0.5 font-sans text-[10px] font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">recibidas {linea.cantidadRecibida}</span>}
+            {linea.cantidadRecibida > 0 && linea.cantidad < linea.cantidadRecibida && (
+              <span className="ml-2 font-sans text-[10px] text-amber-700">lo recibido bajará a {linea.cantidad} y saldrán {linea.cantidadRecibida - linea.cantidad} pzas del stock</span>
+            )}
+          </p>
         </div>
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">

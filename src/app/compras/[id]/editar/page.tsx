@@ -27,7 +27,7 @@ export default async function EditarOrden({ params }: { params: Promise<{ id: st
   ]);
   const datos = ordenes.find((o) => o.orden.id === id);
   if (!datos) notFound();
-  const editable = datos.orden.estado === "PEDIDA" && datos.lineas.every((l) => l.cantidad_recibida <= 0);
+  const editable = datos.orden.estado !== "CANCELADA";
   const resumenes = resumenPorSku(movimientos ?? [], configuracion?.dias_espera ?? 60, piezasPorCajaPorSku);
   const { ultimosPrecios, ultimoPrecioGlobal } = preciosAnteriores(ordenes.filter((o) => o.orden.id !== id));
 
@@ -40,7 +40,7 @@ export default async function EditarOrden({ params }: { params: Promise<{ id: st
         </Link>
       </div>
       {!editable ? (
-        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Esta orden ya recibió mercancía o está cerrada: ya no se edita. Si algo está mal, cancélala y captúrala de nuevo.</div>
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-800">Esta orden está cancelada: ya no se edita.</div>
       ) : (
         <FormularioOrden
           proveedores={proveedores}
