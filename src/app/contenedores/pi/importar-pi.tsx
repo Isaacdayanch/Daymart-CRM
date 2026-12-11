@@ -405,9 +405,14 @@ export function ImportarPi({
 
         {error && <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</p>}
         <div className="flex items-center justify-between">
-          <Link href="/contenedores" className="text-sm text-zinc-500 hover:text-zinc-900">
-            ← Contenedores
-          </Link>
+          <div className="flex items-center gap-4">
+            <Link href="/contenedores" className="text-sm text-zinc-500 hover:text-zinc-900">
+              ← Contenedores
+            </Link>
+            <Link href="/contenedores/pi/diagnostico" className="text-xs text-zinc-400 underline hover:text-zinc-700">
+              ¿No jala? Probar el lector
+            </Link>
+          </div>
           <BotonGuardar cargando={cargando} textoCargando="Leyendo el PDF…" mostrarListo={false} className="rounded-xl bg-zinc-900 px-5 py-2.5 text-sm font-medium text-white hover:bg-zinc-700">
             Revisar el PI →
           </BotonGuardar>

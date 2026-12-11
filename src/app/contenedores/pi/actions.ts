@@ -56,7 +56,8 @@ export async function leerPiAccion(formData: FormData): Promise<LecturaPi> {
     diagnosticoFotos = lectura.diagnostico;
     pi = leerPi(lectura.paginas);
   } catch (e) {
-    return { error: `El archivo se guardó, pero no se pudo leer como PDF: ${e instanceof Error ? e.message : String(e)}` };
+    console.error("[PI] No se pudo leer el PDF", e);
+    return { error: `El archivo se guardó, pero no se pudo leer como PDF: ${e instanceof Error ? e.message : String(e)}. Abre “¿No jala? Probar el lector” (abajo) y manda la captura.` };
   }
 
   // Las fotos que cayeron en algún renglón se suben al bucket público de
