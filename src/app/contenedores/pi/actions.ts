@@ -349,15 +349,18 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
     await guardarEnCatalogo(supabase, { ...datos, marca_id: marca?.id ?? ficha?.marca_id ?? null, peso_kg: pesoKg, ...mancuerna });
   }
 
-  // Lo que el PI no cubre se va al siguiente contenedor (Isaac, 4 dic: "le
-  // subo el PDF al 16 y mover el resto al 17 y así irlo recorriendo").
+  // Lo que el PI no cubre se va a la bolsa "Por asignar" del Planeador o a
+  // otro contenedor (Isaac, 4 dic: "le subo el PDF al 16 y mover el resto…
+  // irlo recorriendo"; 13 dic: la bolsa).
   const idsTocados = new Set([...idsLigados, ...idsCreados]);
   if (entrada.destino.tipo === "EXISTENTE" && entrada.sobrantes?.accion === "MOVER") {
     const { data: enContenedor } = await supabase.from("productos").select("*").eq("contenedor_id", contenedorId).order("orden").returns<Producto[]>();
     const sinCubrir = (enContenedor ?? []).filter((p) => !idsTocados.has(p.id));
     const sobras = Array.from(sobrasPorProducto.values());
     if (sinCubrir.length > 0 || sobras.length > 0) {
+      const aBolsa = entrada.sobrantes.destino === "BOLSA";
       let destino: Contenedor | null = null;
+      let destinoValido = aBolsa;
       if (entrada.sobrantes.destino === "NUEVO") {
         const numero = siguienteNumeroContenedor(contenedoresTodos ?? []);
         const creado = { fila: null as Contenedor | null };
@@ -370,27 +373,36 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
           hechos.push(`⚠ No se pudo crear el contenedor #${numero} para lo que sobra: ${error ?? "sin respuesta"}. Lo que sobra se quedó en el #${contenedor.numero}.`);
         } else {
           destino = creado.fila;
+          destinoValido = true;
           await supabase.from("historial_estados_contenedor").insert({ contenedor_id: destino.id, estado: "CONFIGURANDOSE" });
           hechos.push(`Se creó el contenedor #${numero} (configurándose) para lo que sobra.`);
         }
-      } else {
+      } else if (!aBolsa) {
         destino = (contenedoresTodos ?? []).find((c) => c.id === entrada.sobrantes!.destino && !c.eliminado_en && c.estado === "CONFIGURANDOSE") ?? null;
         if (!destino) hechos.push(`⚠ El contenedor elegido para lo que sobra ya no se está configurando: todo se quedó en el #${contenedor.numero}.`);
+        else destinoValido = true;
       }
-      if (destino) {
-        const { data: ultimoDestino } = await supabase.from("productos").select("orden").eq("contenedor_id", destino.id).order("orden", { ascending: false }).limit(1).maybeSingle<{ orden: number }>();
+      if (destinoValido) {
+        const destinoId = destino?.id ?? null;
+        const nombreDestino = destino ? `el contenedor #${destino.numero}` : "la bolsa “Por asignar” del Planeador";
+        const textoError = (m: string) => (/null value in column "contenedor_id"|not-null constraint/i.test(m) ? "falta correr el SQL 0065 (la bolsa del Planeador)" : m);
+        const consultaUltimo = supabase.from("productos").select("orden");
+        const { data: ultimoDestino } = await (destinoId ? consultaUltimo.eq("contenedor_id", destinoId) : consultaUltimo.is("contenedor_id", null))
+          .order("orden", { ascending: false })
+          .limit(1)
+          .maybeSingle<{ orden: number }>();
         let ordenDestino = (ultimoDestino?.orden ?? 0) + 1;
         let movidos = 0;
         let piezasMovidas = 0;
         const traslados: Record<string, unknown>[] = [];
         for (const p of sinCubrir) {
-          const { error } = await supabase.from("productos").update({ contenedor_id: destino.id, orden: ordenDestino++ }).eq("id", p.id);
+          const { error } = await supabase.from("productos").update({ contenedor_id: destinoId, orden: ordenDestino++ }).eq("id", p.id);
           if (error) {
-            hechos.push(`⚠ No se pudo mover ${p.nombre}: ${error.message}`);
+            hechos.push(`⚠ No se pudo mover ${p.nombre}: ${textoError(error.message)}`);
             continue;
           }
           movidos += 1;
-          traslados.push({ producto_id: p.id, sku: p.sku, nombre: p.nombre, cantidad: p.cantidad, parcial: false, origen_contenedor_id: contenedor.id, destino_contenedor_id: destino.id, origen_numero: contenedor.numero, destino_numero: destino.numero });
+          traslados.push({ producto_id: p.id, sku: p.sku, nombre: p.nombre, cantidad: p.cantidad, parcial: false, origen_contenedor_id: contenedor.id, destino_contenedor_id: destinoId, origen_numero: contenedor.numero, destino_numero: destino?.numero ?? null });
         }
         for (const { producto, piezas } of sobras) {
           // Misma ficha con las piezas de más; el original ya quedó con lo del PI.
@@ -400,22 +412,22 @@ export async function confirmarPiAccion(entrada: EntradaConfirmarPi): Promise<{ 
           delete ficha.actualizado_en;
           delete ficha.pedido_linea_id;
           const creado = { id: null as string | null };
-          const { error } = await sinColumnasFaltantes({ ...ficha, contenedor_id: destino.id, cantidad: piezas, orden: ordenDestino++ }, async (f) => {
+          const { error } = await sinColumnasFaltantes({ ...ficha, contenedor_id: destinoId, cantidad: piezas, orden: ordenDestino++ }, async (f) => {
             const r = await supabase.from("productos").insert(f).select("id").single<{ id: string }>();
             creado.id = r.data?.id ?? null;
             return r;
           });
           if (error) {
-            hechos.push(`⚠ No se pudieron pasar ${piezas} pzas de ${producto.nombre} al #${destino.numero}: ${error}`);
+            hechos.push(`⚠ No se pudieron pasar ${piezas} pzas de ${producto.nombre} a ${nombreDestino}: ${textoError(error)}`);
             continue;
           }
           piezasMovidas += piezas;
-          traslados.push({ producto_id: creado.id, sku: producto.sku, nombre: producto.nombre, cantidad: piezas, parcial: true, origen_contenedor_id: contenedor.id, destino_contenedor_id: destino.id, origen_numero: contenedor.numero, destino_numero: destino.numero });
+          traslados.push({ producto_id: creado.id, sku: producto.sku, nombre: producto.nombre, cantidad: piezas, parcial: true, origen_contenedor_id: contenedor.id, destino_contenedor_id: destinoId, origen_numero: contenedor.numero, destino_numero: destino?.numero ?? null });
         }
         if (traslados.length > 0) await supabase.from("traslados_producto").insert(traslados);
-        if (movidos > 0) hechos.push(`${movidos} producto${movidos === 1 ? "" : "s"} que no vienen en el PI se pasaron al contenedor #${destino.numero}.`);
-        if (piezasMovidas > 0) hechos.push(`${piezasMovidas.toLocaleString("es-MX")} piezas de más (según el PI) se pasaron al contenedor #${destino.numero}.`);
-        revalidatePath(`/contenedores/${destino.id}`);
+        if (movidos > 0) hechos.push(`${movidos} producto${movidos === 1 ? "" : "s"} que no vienen en el PI se pasaron a ${nombreDestino}.`);
+        if (piezasMovidas > 0) hechos.push(`${piezasMovidas.toLocaleString("es-MX")} piezas de más (según el PI) se pasaron a ${nombreDestino}.`);
+        if (destino) revalidatePath(`/contenedores/${destino.id}`);
       }
     }
   }

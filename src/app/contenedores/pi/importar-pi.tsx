@@ -111,11 +111,9 @@ export function ImportarPi({
   // Qué hacer con lo que el PI no cubre del contenedor existente: por defecto
   // se pasa al siguiente contenedor que se esté configurando (o a uno nuevo).
   const [sobrantesEleccion, setSobrantesEleccion] = useState<string | null>(null);
-  const siguienteConfigurandose = useMemo(() => {
-    if (!contenedorDestino) return null;
-    return contenedores.filter((c) => c.numero > contenedorDestino.numero).sort((a, b) => a.numero - b.numero)[0] ?? null;
-  }, [contenedores, contenedorDestino]);
-  const sobrantesValor = sobrantesEleccion ?? siguienteConfigurandose?.id ?? "NUEVO";
+  // Por defecto a la bolsa "Por asignar" del Planeador (Isaac, 13 dic); las
+  // otras opciones: el siguiente contenedor configurándose o uno nuevo.
+  const sobrantesValor = sobrantesEleccion ?? "BOLSA";
 
   function iniciarRenglones(pi: PiLeido) {
     const filas: RenglonUi[] = [];
@@ -544,7 +542,7 @@ export function ImportarPi({
         <div className="rounded-3xl border border-sky-200 bg-sky-50 p-5">
           <p className="text-base font-semibold text-sky-900">Lo que sobra del contenedor {contenedorDestino.numero}</p>
           <p className="mt-1 text-sm text-sky-800">
-            Esto está hoy en el contenedor {contenedorDestino.numero} pero el PI no lo cubre. Lo normal es pasarlo al siguiente contenedor para irlo recorriendo.
+            Esto está hoy en el contenedor {contenedorDestino.numero} pero el PI no lo cubre. Lo normal es pasarlo a la bolsa “Por asignar” del Planeador y de ahí irlo metiendo a los siguientes contenedores.
           </p>
           <ul className="mt-3 divide-y divide-sky-100 rounded-2xl bg-white/70">
             {sobra.sinCubrir.map((p) => (
@@ -578,12 +576,14 @@ export function ImportarPi({
                 defaultValue={sobrantesValor}
                 onChange={setSobrantesEleccion}
                 opciones={[
+                  { value: "BOLSA", label: "Pasarlo a la bolsa “Por asignar” del Planeador" },
                   ...contenedores.filter((c) => c.id !== contenedorDestino.id).sort((a, b) => a.numero - b.numero).map((c) => ({ value: c.id, label: `Pasarlo al contenedor #${c.numero} (configurándose)` })),
                   { value: "NUEVO", label: `Pasarlo a un contenedor nuevo #${numeroSiguiente}` },
                   { value: "DEJAR", label: `Dejarlo en el contenedor ${contenedorDestino.numero}` },
                 ]}
               />
             </div>
+            {sobrantesValor === "BOLSA" && <p className="mt-1 text-xs text-sky-800">Se quedan sin contenedor, en la columna “Por asignar” del Planeador, listos para pasarlos al siguiente contenedor cuando llegue su PI.</p>}
             {sobrantesValor === "NUEVO" && <p className="mt-1 text-xs text-sky-800">El contenedor nuevo se crea configurándose, con el mismo proveedor y los estimados de flete, aduana y otros gastos copiados del {contenedorDestino.numero}.</p>}
             {sobra.deMas.length > 0 && sobrantesValor !== "DEJAR" && <p className="mt-1 text-xs text-sky-800">Las piezas de más se pasan como una copia del producto (misma ficha, foto y precio) con solo esas piezas.</p>}
           </div>

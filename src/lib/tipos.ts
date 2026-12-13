@@ -196,7 +196,8 @@ export interface ComisionVendedorProducto {
 
 export interface Producto {
   id: string;
-  contenedor_id: string;
+  /** null = está en la bolsa "Por asignar" del Planeador (sin contenedor; SQL 0065). */
+  contenedor_id: string | null;
   categoria: string;
   /** Marca del producto (migración 0038); null en productos viejos. */
   marca_id?: string | null;

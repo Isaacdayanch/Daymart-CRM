@@ -10,14 +10,16 @@ import { formatoFecha, formatoPesos } from "@/lib/formato";
 import {
   abonosExcedenMercancia,
   avisoExceso,
+  BOLSA,
   espacioYPeso,
   ocupacionSiMueve,
   piezasAMover,
   prioridadDe,
+  type BolsaPlaneador,
   type ColumnaPlaneador,
 } from "@/lib/planeador";
 import { PRIORIDADES_PRODUCTO, type PrioridadProducto, type Producto, type TrasladoProducto } from "@/lib/tipos";
-import { cambiarPrioridadProducto, crearContenedorSiguiente, moverProductoAContenedor } from "./actions";
+import { cambiarPrioridadProducto, crearContenedorSiguiente, moverProductoAContenedor, vaciarContenedorABolsa } from "./actions";
 
 const COLOR_PRIORIDAD: Record<PrioridadProducto, string> = {
   URGENTE: "bg-red-500",
@@ -34,36 +36,53 @@ type Mensaje = { texto: string; tipo: "ok" | "error" } | null;
 
 interface Dialogo {
   productoId: string;
+  /** Id del contenedor de origen, o BOLSA. */
   origenId: string;
+  /** Id del contenedor de destino, o BOLSA. */
   destinoId: string;
 }
 
-/** Columnas de contenedores en configuración con sus productos. Arrastrar
- * una tarjeta a otra columna (compu) o "Mover a…" (celular) abre la
- * pregunta "¿cuántas piezas?"; las barras se recalculan al guardar. */
-export function Planeador({ columnas, traslados, verDinero }: { columnas: ColumnaPlaneador[]; traslados: TrasladoProducto[]; verDinero: boolean }) {
+/** La bolsa "Por asignar" + una columna por contenedor en configuración con
+ * sus productos. Arrastrar una tarjeta a otra columna (compu) o "Mover a…"
+ * (celular) abre la pregunta "¿cuántas piezas?"; las barras se recalculan al
+ * guardar. */
+export function Planeador({ columnas, bolsa, traslados, verDinero }: { columnas: ColumnaPlaneador[]; bolsa: BolsaPlaneador; traslados: TrasladoProducto[]; verDinero: boolean }) {
   const router = useRouter();
   const [arrastrando, setArrastrando] = useState<string | null>(null);
   const [sobre, setSobre] = useState<string | null>(null);
   const [dialogo, setDialogo] = useState<Dialogo | null>(null);
   const [mensaje, setMensaje] = useState<Mensaje>(null);
   const [creando, empezarCrear] = useTransition();
+  const [vaciando, empezarVaciar] = useTransition();
 
-  const todosProductos = columnas.flatMap((c) => c.productos);
-  const totalPiezas = todosProductos.reduce((s, p) => s + p.cantidad, 0);
+  const todosProductos = [...bolsa.productos, ...columnas.flatMap((c) => c.productos)];
+  const totalPiezas = columnas.reduce((s, c) => s + c.productos.reduce((t, p) => t + p.cantidad, 0), 0);
   const totalCbm = columnas.reduce((s, c) => s + c.ocupacion.cbm, 0);
 
   function abrirDialogo(productoId: string, destinoId?: string) {
     const producto = todosProductos.find((p) => p.id === productoId);
     if (!producto) return;
-    const destino = destinoId ?? columnas.find((c) => c.contenedor.id !== producto.contenedor_id)?.contenedor.id;
+    const origen = producto.contenedor_id ?? BOLSA;
+    // Por defecto: otro contenedor; si no hay, la bolsa (salvo que ya esté en ella).
+    const destino = destinoId ?? columnas.find((c) => c.contenedor.id !== origen)?.contenedor.id ?? (origen === BOLSA ? undefined : BOLSA);
     if (!destino) {
-      setMensaje({ texto: "Para mover productos necesitas otro contenedor configurándose: dale a “+ Nuevo contenedor”.", tipo: "error" });
+      setMensaje({ texto: "Para asignar productos de la bolsa necesitas un contenedor configurándose: dale a “+ Nuevo contenedor”.", tipo: "error" });
       return;
     }
-    if (destino === producto.contenedor_id) return;
+    if (destino === origen) return;
     setMensaje(null);
-    setDialogo({ productoId, origenId: producto.contenedor_id, destinoId: destino });
+    setDialogo({ productoId, origenId: origen, destinoId: destino });
+  }
+
+  function vaciar(col: ColumnaPlaneador) {
+    empezarVaciar(async () => {
+      const r = await vaciarContenedorABolsa(col.contenedor.id);
+      if (r.error) setMensaje({ texto: r.error, tipo: "error" });
+      else {
+        setMensaje({ texto: `Los ${r.movidos} productos del contenedor #${col.contenedor.numero} pasaron a la bolsa “Por asignar”. No se borró nada.`, tipo: "ok" });
+        router.refresh();
+      }
+    });
   }
 
   function soltarEn(destinoId: string, e: DragEvent) {
@@ -75,14 +94,15 @@ export function Planeador({ columnas, traslados, verDinero }: { columnas: Column
   }
 
   function crearSiguiente() {
-    const desde = columnas[columnas.length - 1];
-    if (!desde) return;
+    const desde = columnas[columnas.length - 1] ?? null;
     empezarCrear(async () => {
-      const r = await crearContenedorSiguiente(desde.contenedor.id);
+      const r = await crearContenedorSiguiente(desde?.contenedor.id ?? null);
       if (r.error) setMensaje({ texto: r.error, tipo: "error" });
       else {
         setMensaje({
-          texto: `Se creó el contenedor #${r.numero} copiando del #${desde.contenedor.numero} el proveedor, la capacidad y los gastos estimados. Ya puedes pasarle productos.`,
+          texto: desde
+            ? `Se creó el contenedor #${r.numero} copiando del #${desde.contenedor.numero} el proveedor, la capacidad y los gastos estimados. Ya puedes pasarle productos.`
+            : `Se creó el contenedor #${r.numero} (40' HQ). Ya puedes pasarle productos de la bolsa.`,
           tipo: "ok",
         });
         router.refresh();
@@ -96,20 +116,20 @@ export function Planeador({ columnas, traslados, verDinero }: { columnas: Column
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
         <p className="text-sm text-zinc-600">
-          {columnas.length === 0
-            ? "Ningún contenedor se está configurando."
-            : `${columnas.length} ${columnas.length === 1 ? "contenedor configurándose" : "contenedores configurándose"} · ${totalPiezas.toLocaleString("es-MX")} piezas · ${totalCbm.toFixed(1)} m³ en total`}
+          {columnas.length === 0 ? "Ningún contenedor se está configurando" : `${columnas.length} ${columnas.length === 1 ? "contenedor configurándose" : "contenedores configurándose"} · ${totalPiezas.toLocaleString("es-MX")} piezas · ${totalCbm.toFixed(1)} m³`}
+          {" · "}
+          <span className={bolsa.productos.length > 0 ? "font-medium text-zinc-900" : ""}>
+            {bolsa.productos.length} {bolsa.productos.length === 1 ? "producto" : "productos"} por asignar en la bolsa
+          </span>
         </p>
-        {columnas.length > 0 && (
-          <button
-            type="button"
-            onClick={crearSiguiente}
-            disabled={creando}
-            className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-zinc-700 active:scale-[0.97] disabled:opacity-50"
-          >
-            {creando ? "Creando…" : "+ Nuevo contenedor"}
-          </button>
-        )}
+        <button
+          type="button"
+          onClick={crearSiguiente}
+          disabled={creando}
+          className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white transition hover:bg-zinc-700 active:scale-[0.97] disabled:opacity-50"
+        >
+          {creando ? "Creando…" : "+ Nuevo contenedor"}
+        </button>
       </div>
 
       {mensaje && (
@@ -121,36 +141,54 @@ export function Planeador({ columnas, traslados, verDinero }: { columnas: Column
         </div>
       )}
 
-      {columnas.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-10 text-center">
-          <p className="text-sm text-zinc-600">El planeador trabaja con los contenedores que todavía están en “Configurándose”.</p>
-          <Link href="/contenedores/nuevo" className="mt-4 inline-block rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700">
-            + Nuevo contenedor
-          </Link>
-        </div>
-      ) : (
-        <div className="grid gap-4 md:flex md:items-start md:overflow-x-auto md:pb-4">
-          {columnas.map((col) => (
-            <Columna
-              key={col.contenedor.id}
-              col={col}
-              verDinero={verDinero}
-              arrastrando={arrastrando}
-              resaltada={sobre === col.contenedor.id && arrastrando !== null && !col.productos.some((p) => p.id === arrastrando)}
-              alEntrar={() => setSobre(col.contenedor.id)}
-              alSalir={() => setSobre((s) => (s === col.contenedor.id ? null : s))}
-              alSoltar={(e) => soltarEn(col.contenedor.id, e)}
-              empezarArrastre={setArrastrando}
-              abrirDialogo={abrirDialogo}
-              avisar={(texto) => setMensaje({ texto, tipo: "error" })}
-            />
-          ))}
-        </div>
-      )}
+      <div className="grid gap-4 md:flex md:items-start md:overflow-x-auto md:pb-4">
+        <ColumnaBolsa
+          bolsa={bolsa}
+          arrastrando={arrastrando}
+          resaltada={sobre === BOLSA && arrastrando !== null && !bolsa.productos.some((p) => p.id === arrastrando)}
+          alEntrar={() => setSobre(BOLSA)}
+          alSalir={() => setSobre((s) => (s === BOLSA ? null : s))}
+          alSoltar={(e) => soltarEn(BOLSA, e)}
+          empezarArrastre={setArrastrando}
+          abrirDialogo={abrirDialogo}
+          avisar={(texto) => setMensaje({ texto, tipo: "error" })}
+        />
+        {columnas.map((col) => (
+          <Columna
+            key={col.contenedor.id}
+            col={col}
+            verDinero={verDinero}
+            arrastrando={arrastrando}
+            resaltada={sobre === col.contenedor.id && arrastrando !== null && !col.productos.some((p) => p.id === arrastrando)}
+            alEntrar={() => setSobre(col.contenedor.id)}
+            alSalir={() => setSobre((s) => (s === col.contenedor.id ? null : s))}
+            alSoltar={(e) => soltarEn(col.contenedor.id, e)}
+            empezarArrastre={setArrastrando}
+            abrirDialogo={abrirDialogo}
+            avisar={(texto) => setMensaje({ texto, tipo: "error" })}
+            vaciar={() => vaciar(col)}
+            vaciando={vaciando}
+          />
+        ))}
+        {columnas.length === 0 && (
+          <div className="flex w-full flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white p-8 text-center md:w-80 md:shrink-0">
+            <p className="text-sm text-zinc-600">Ningún contenedor se está configurando. Crea el siguiente y pásale productos de la bolsa.</p>
+            <button
+              type="button"
+              onClick={crearSiguiente}
+              disabled={creando}
+              className="mt-4 rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+            >
+              {creando ? "Creando…" : "+ Nuevo contenedor"}
+            </button>
+          </div>
+        )}
+      </div>
 
       <p className="mt-3 text-[11px] text-zinc-400">
-        En compu: arrastra una tarjeta a otra columna. En celular: “Mover a…”. Solo participan contenedores en “Configurándose”; un contenedor que ya salió de China no se
-        reacomoda. El punto de color es la urgencia (rojo = urgente, azul = puede esperar) y ordena cada columna.
+        En compu: arrastra una tarjeta a otra columna (o a la bolsa). En celular: “Mover a…”. La bolsa “Por asignar” guarda lo que quieres traer pero todavía no tiene
+        contenedor. Solo participan contenedores en “Configurándose”; un contenedor que ya salió de China no se reacomoda. El punto de color es la urgencia (rojo =
+        urgente, azul = puede esperar) y ordena cada columna.
       </p>
 
       {traslados.length > 0 && (
@@ -164,7 +202,7 @@ export function Planeador({ columnas, traslados, verDinero }: { columnas: Column
                   <span className="font-mono text-[11px] text-zinc-400">{t.sku}</span>
                 </span>
                 <span className="tabular-nums">
-                  {t.cantidad.toLocaleString("es-MX")} pzas · #{t.origen_numero ?? "?"} → #{t.destino_numero ?? "?"}
+                  {t.cantidad.toLocaleString("es-MX")} pzas · {lugarTraslado(t.origen_contenedor_id, t.origen_numero)} → {lugarTraslado(t.destino_contenedor_id, t.destino_numero)}
                   {t.parcial && <span className="ml-1 text-zinc-400">(una parte)</span>}
                 </span>
               </li>
@@ -192,6 +230,74 @@ export function Planeador({ columnas, traslados, verDinero }: { columnas: Column
   );
 }
 
+/** Un traslado sin contenedor de un lado es la bolsa "Por asignar". */
+function lugarTraslado(contenedorId: string | null, numero: number | null) {
+  if (numero) return `#${numero}`;
+  return contenedorId ? "#?" : "bolsa";
+}
+
+/** La bolsa "Por asignar": productos sin contenedor. Es una columna más del
+ * tablero: recibe tarjetas (arrastrar o "Mover a…") y de ella salen. */
+function ColumnaBolsa({
+  bolsa,
+  arrastrando,
+  resaltada,
+  alEntrar,
+  alSalir,
+  alSoltar,
+  empezarArrastre,
+  abrirDialogo,
+  avisar,
+}: {
+  bolsa: BolsaPlaneador;
+  arrastrando: string | null;
+  resaltada: boolean;
+  alEntrar: () => void;
+  alSalir: () => void;
+  alSoltar: (e: DragEvent) => void;
+  empezarArrastre: (id: string | null) => void;
+  abrirDialogo: (productoId: string, destinoId?: string) => void;
+  avisar: (texto: string) => void;
+}) {
+  return (
+    <section
+      className={`flex w-full flex-col rounded-2xl border border-dashed border-zinc-300 bg-zinc-50/70 transition md:w-80 md:shrink-0 ${resaltada ? "ring-2 ring-zinc-900 ring-offset-2" : ""}`}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        alEntrar();
+      }}
+      onDragLeave={alSalir}
+      onDrop={alSoltar}
+    >
+      <header className="border-b border-zinc-200/70 p-4">
+        <div className="flex items-baseline justify-between gap-2">
+          <h2 className="text-lg font-semibold tracking-tight text-zinc-900">Por asignar</h2>
+          <span className="text-[11px] tabular-nums text-zinc-500">
+            {bolsa.productos.length} {bolsa.productos.length === 1 ? "producto" : "productos"} · {bolsa.piezas.toLocaleString("es-MX")} pzas
+          </span>
+        </div>
+        <p className="mt-0.5 text-xs text-zinc-500">La bolsa: lo que quieres traer pero todavía no tiene contenedor. Pásalo a un contenedor cuando le toque.</p>
+        <p className="mt-2 text-xs tabular-nums text-zinc-600">
+          {bolsa.cbm.toFixed(1)} m³ · {Math.round(bolsa.kg).toLocaleString("es-MX")} kg
+          {bolsa.sinPeso > 0 && <span className="text-amber-700"> · {bolsa.sinPeso} sin peso</span>}
+        </p>
+      </header>
+      <ul className="flex-1 space-y-2 p-3">
+        {bolsa.productos.map((p) => (
+          <TarjetaProducto key={p.id} producto={p} arrastrando={arrastrando === p.id} empezarArrastre={empezarArrastre} abrirDialogo={abrirDialogo} avisar={avisar} />
+        ))}
+        {bolsa.productos.length === 0 && (
+          <li className="rounded-xl border border-dashed border-zinc-300 px-3 py-6 text-center text-xs text-zinc-400">
+            Vacía. Suelta aquí lo que todavía no sepas en qué contenedor va, o usa “Vaciar a la bolsa” en un contenedor.
+          </li>
+        )}
+        {resaltada && bolsa.productos.length > 0 && <li className="rounded-xl border-2 border-dashed border-zinc-900/40 px-3 py-3 text-center text-xs text-zinc-500">Suelta aquí</li>}
+      </ul>
+    </section>
+  );
+}
+
 function Columna({
   col,
   verDinero,
@@ -203,6 +309,8 @@ function Columna({
   empezarArrastre,
   abrirDialogo,
   avisar,
+  vaciar,
+  vaciando,
 }: {
   col: ColumnaPlaneador;
   verDinero: boolean;
@@ -214,7 +322,10 @@ function Columna({
   empezarArrastre: (id: string | null) => void;
   abrirDialogo: (productoId: string, destinoId?: string) => void;
   avisar: (texto: string) => void;
+  vaciar: () => void;
+  vaciando: boolean;
 }) {
+  const [confirmarVaciar, setConfirmarVaciar] = useState(false);
   const o = col.ocupacion;
   const exceso = avisoExceso(o);
   const piezas = col.productos.reduce((s, p) => s + p.cantidad, 0);
@@ -259,6 +370,32 @@ function Columna({
             abonos en el contenedor.
           </p>
         )}
+        {col.productos.length > 0 &&
+          (confirmarVaciar ? (
+            <div className="mt-3 rounded-lg border border-zinc-200 bg-zinc-50 p-2 text-[11px] text-zinc-700">
+              ¿Pasar los {col.productos.length} productos ({piezas.toLocaleString("es-MX")} pzas) a la bolsa “Por asignar”? No se borra nada; el contenedor queda vacío.
+              <div className="mt-2 flex gap-3">
+                <button
+                  type="button"
+                  disabled={vaciando}
+                  onClick={() => {
+                    setConfirmarVaciar(false);
+                    vaciar();
+                  }}
+                  className="rounded-md bg-zinc-900 px-2.5 py-1 font-medium text-white hover:bg-zinc-700 disabled:opacity-50"
+                >
+                  {vaciando ? "Pasando…" : "Sí, vaciar a la bolsa"}
+                </button>
+                <button type="button" onClick={() => setConfirmarVaciar(false)} className="text-zinc-500 hover:text-zinc-900">
+                  Cancelar
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button type="button" onClick={() => setConfirmarVaciar(true)} className="mt-3 text-[11px] text-zinc-500 underline hover:text-zinc-900">
+              Vaciar a la bolsa
+            </button>
+          ))}
       </header>
 
       <ul className="flex-1 space-y-2 p-3">
@@ -409,29 +546,39 @@ function DialogoMover({
   const [error, setError] = useState<string | null>(null);
   const [guardando, empezar] = useTransition();
 
-  const origen = columnas.find((c) => c.contenedor.id === origenId);
-  const destino = columnas.find((c) => c.contenedor.id === destinoId);
+  const origen = origenId === BOLSA ? null : columnas.find((c) => c.contenedor.id === origenId);
+  const destino = destinoId === BOLSA ? null : columnas.find((c) => c.contenedor.id === destinoId);
   const destinos = columnas.filter((c) => c.contenedor.id !== origenId);
+  const destinoOk = destinoId === BOLSA || Boolean(destino);
+  const nombreOrigen = origen ? `el contenedor #${origen.contenedor.numero}` : "la bolsa “Por asignar”";
+  const nombreDestino = destino ? `el contenedor #${destino.contenedor.numero}` : "la bolsa “Por asignar”";
+  const opcionesDestino = [
+    ...(origenId !== BOLSA ? [{ value: BOLSA, label: "Bolsa · Por asignar (sin contenedor)" }] : []),
+    ...destinos.map((c) => ({
+      value: c.contenedor.id,
+      label: `#${c.contenedor.numero} · ${Math.round(c.ocupacion.pctCbm)} % espacio · ${Math.round(c.ocupacion.pctPeso)} % peso`,
+    })),
+  ];
   const cantidad = piezasAMover(producto, modo === "todas" ? producto.cantidad : Number(parte));
   const { cbm, kg } = espacioYPeso(producto, cantidad);
   const oDestino = destino ? ocupacionSiMueve(destino.contenedor, destino.productos, producto, cantidad, "entra") : null;
   const oOrigen = origen ? ocupacionSiMueve(origen.contenedor, origen.productos, producto, cantidad, "sale") : null;
 
   function mover() {
-    if (!destino) return;
+    if (!destinoOk) return;
     if (cantidad <= 0) {
       setError("Pon cuántas piezas quieres mover (al menos 1).");
       return;
     }
     setError(null);
     empezar(async () => {
-      const r = await moverProductoAContenedor(producto.id, destino.contenedor.id, cantidad);
+      const r = await moverProductoAContenedor(producto.id, destinoId, cantidad);
       if (r.error) setError(r.error);
       else
         listo(
           r.parcial
-            ? `Se pasaron ${cantidad.toLocaleString("es-MX")} de ${producto.cantidad.toLocaleString("es-MX")} piezas de “${producto.nombre}” al contenedor #${destino.contenedor.numero}; el resto se quedó en el #${origen?.contenedor.numero}.`
-            : `“${producto.nombre}” (${cantidad.toLocaleString("es-MX")} pzas) pasó al contenedor #${destino.contenedor.numero}.`,
+            ? `Se pasaron ${cantidad.toLocaleString("es-MX")} de ${producto.cantidad.toLocaleString("es-MX")} piezas de “${producto.nombre}” a ${nombreDestino}; el resto se quedó en ${nombreOrigen}.`
+            : `“${producto.nombre}” (${cantidad.toLocaleString("es-MX")} pzas) pasó a ${nombreDestino}.`,
         );
     });
   }
@@ -450,23 +597,15 @@ function DialogoMover({
             <p className="text-sm font-semibold text-zinc-900">Mover “{producto.nombre}”</p>
             <p className="font-mono text-[11px] text-zinc-500">{producto.sku}</p>
             <p className="text-xs text-zinc-600">
-              Está en el contenedor <span className="font-semibold">#{origen?.contenedor.numero}</span> con {producto.cantidad.toLocaleString("es-MX")} piezas.
+              Está en <span className="font-semibold">{nombreOrigen}</span> con {producto.cantidad.toLocaleString("es-MX")} piezas.
             </p>
           </div>
         </div>
 
         <div className="mt-4">
-          <label className="block text-xs font-medium text-zinc-500">Pasar al contenedor</label>
+          <label className="block text-xs font-medium text-zinc-500">Pasar a</label>
           <div className="mt-1">
-            <Selector
-              key={destinoInicial}
-              defaultValue={destinoInicial}
-              onChange={setDestinoId}
-              opciones={destinos.map((c) => ({
-                value: c.contenedor.id,
-                label: `#${c.contenedor.numero} · ${Math.round(c.ocupacion.pctCbm)} % espacio · ${Math.round(c.ocupacion.pctPeso)} % peso`,
-              }))}
-            />
+            <Selector key={destinoInicial} defaultValue={destinoInicial} onChange={setDestinoId} opciones={opcionesDestino} />
           </div>
         </div>
 
@@ -501,7 +640,7 @@ function DialogoMover({
                 className="w-28 rounded-lg border border-zinc-300 px-3 py-2 text-sm tabular-nums focus:border-zinc-500 focus:ring-zinc-500"
               />
               <span className="text-xs text-zinc-500">
-                piezas se van · {Math.max(0, producto.cantidad - cantidad).toLocaleString("es-MX")} se quedan en el #{origen?.contenedor.numero}
+                piezas se van · {Math.max(0, producto.cantidad - cantidad).toLocaleString("es-MX")} se quedan en {nombreOrigen}
               </span>
             </div>
           )}
@@ -510,21 +649,35 @@ function DialogoMover({
           </p>
         </div>
 
-        {oDestino && oOrigen && destino && origen && (
+        {(oDestino || oOrigen) && (
           <div className="mt-4 grid grid-cols-2 gap-3 rounded-xl bg-zinc-50 p-3 text-xs">
-            <div>
-              <p className="text-zinc-500">El #{destino.contenedor.numero} quedaría en</p>
-              <p className={`mt-0.5 font-semibold tabular-nums ${colorPct(Math.max(oDestino.pctCbm, oDestino.pctPeso))}`}>
-                {Math.round(oDestino.pctCbm)} % espacio · {Math.round(oDestino.pctPeso)} % peso
-              </p>
-              {avisoExceso(oDestino) && <p className="mt-0.5 text-[11px] text-red-700">Se pasa: {oDestino.cbm.toFixed(1)} de {oDestino.capacidadCbm} m³.</p>}
-            </div>
-            <div>
-              <p className="text-zinc-500">El #{origen.contenedor.numero} quedaría en</p>
-              <p className={`mt-0.5 font-semibold tabular-nums ${colorPct(Math.max(oOrigen.pctCbm, oOrigen.pctPeso))}`}>
-                {Math.round(oOrigen.pctCbm)} % espacio · {Math.round(oOrigen.pctPeso)} % peso
-              </p>
-            </div>
+            {oDestino && destino ? (
+              <div>
+                <p className="text-zinc-500">El #{destino.contenedor.numero} quedaría en</p>
+                <p className={`mt-0.5 font-semibold tabular-nums ${colorPct(Math.max(oDestino.pctCbm, oDestino.pctPeso))}`}>
+                  {Math.round(oDestino.pctCbm)} % espacio · {Math.round(oDestino.pctPeso)} % peso
+                </p>
+                {avisoExceso(oDestino) && <p className="mt-0.5 text-[11px] text-red-700">Se pasa: {oDestino.cbm.toFixed(1)} de {oDestino.capacidadCbm} m³.</p>}
+              </div>
+            ) : (
+              <div>
+                <p className="text-zinc-500">A la bolsa</p>
+                <p className="mt-0.5 text-[11px] text-zinc-600">Se queda sin contenedor hasta que lo asignes.</p>
+              </div>
+            )}
+            {oOrigen && origen ? (
+              <div>
+                <p className="text-zinc-500">El #{origen.contenedor.numero} quedaría en</p>
+                <p className={`mt-0.5 font-semibold tabular-nums ${colorPct(Math.max(oOrigen.pctCbm, oOrigen.pctPeso))}`}>
+                  {Math.round(oOrigen.pctCbm)} % espacio · {Math.round(oOrigen.pctPeso)} % peso
+                </p>
+              </div>
+            ) : (
+              <div>
+                <p className="text-zinc-500">Sale de la bolsa</p>
+                <p className="mt-0.5 text-[11px] text-zinc-600">Quedan {Math.max(0, producto.cantidad - cantidad).toLocaleString("es-MX")} pzas por asignar.</p>
+              </div>
+            )}
           </div>
         )}
 
@@ -547,7 +700,7 @@ function DialogoMover({
             cargando={guardando}
             textoCargando="Moviendo…"
             mostrarListo={false}
-            disabled={!destino || cantidad <= 0}
+            disabled={!destinoOk || cantidad <= 0}
             className="rounded-lg bg-zinc-900 px-4 py-2 text-sm font-medium text-white hover:bg-zinc-700"
           >
             Mover {cantidad.toLocaleString("es-MX")} {cantidad === 1 ? "pieza" : "piezas"} →

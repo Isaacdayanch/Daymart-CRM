@@ -114,6 +114,9 @@ export async function guardarCamposFicha(supabase: SupabaseClient, sku: string, 
       const { error } = await sinColumnasFaltantes(cambiosProducto, (f) => supabase.from("productos").update(f).eq("sku", sku).in("contenedor_id", ids));
       if (error) avisos.push(`No se pudieron actualizar los contenedores en camino: ${error}`);
     }
+    // Y los productos en la bolsa "Por asignar" del Planeador (sin contenedor).
+    const { error: errorBolsa } = await sinColumnasFaltantes(cambiosProducto, (f) => supabase.from("productos").update(f).eq("sku", sku).is("contenedor_id", null));
+    if (errorBolsa) avisos.push(`No se pudieron actualizar los productos de la bolsa del Planeador: ${errorBolsa}`);
   }
 
   if (campos.piezasPorCaja && campos.piezasPorCaja > 0) {

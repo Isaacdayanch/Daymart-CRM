@@ -140,13 +140,16 @@ export async function eliminarProductoStock(sku: string, formData: FormData) {
 
   const ataduras: string[] = [];
   const numerosContenedor = new Set<number>();
+  let enBolsa = 0;
   for (const p of enContenedores ?? []) {
     const c = Array.isArray(p.contenedor) ? p.contenedor[0] : p.contenedor;
     if (c && !c.eliminado_en) numerosContenedor.add(c.numero);
+    if (!c) enBolsa += 1;
   }
   if (numerosContenedor.size > 0) {
     ataduras.push(`está en el contenedor ${Array.from(numerosContenedor).sort((a, b) => a - b).join(", ")} (quítalo o cámbiale el SKU desde el contenedor)`);
   }
+  if (enBolsa > 0) ataduras.push("está en la bolsa “Por asignar” del Planeador (quítalo de ahí primero)");
   const movs = movimientos ?? [];
   if (movs.some((m) => m.contenedor_id)) ataduras.push("tiene entradas que vienen de un contenedor recibido");
   if (movs.some((m) => m.venta_id)) ataduras.push("tiene salidas por ventas directas (cancélalas desde Ventas)");

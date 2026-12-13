@@ -140,6 +140,34 @@ export function armarColumna(contenedor: Contenedor, productos: Producto[], pago
   };
 }
 
+/** Destino especial del planeador: la bolsa "Por asignar" (productos sin
+ * contenedor, `contenedor_id = null`; Isaac, 13 dic: "que todo lo del 16 y 17
+ * quede en el planeador para irlo asignando conforme lleguen los PI"). */
+export const BOLSA = "BOLSA";
+
+export interface BolsaPlaneador {
+  productos: Producto[];
+  piezas: number;
+  cbm: number;
+  kg: number;
+  /** Productos sin peso capturado. */
+  sinPeso: number;
+}
+
+export function armarBolsa(productos: Producto[]): BolsaPlaneador {
+  const suyos = ordenarPorPrioridad(productos.filter((p) => p.contenedor_id === null));
+  let cbm = 0;
+  let kg = 0;
+  let sinPeso = 0;
+  for (const p of suyos) {
+    const e = espacioYPeso(p);
+    cbm += e.cbm;
+    kg += e.kg;
+    if (!(Number(p.peso_kg) > 0)) sinPeso += 1;
+  }
+  return { productos: suyos, piezas: suyos.reduce((s, p) => s + p.cantidad, 0), cbm, kg, sinPeso };
+}
+
 /** Los abonos se quedan en el contenedor de origen aunque la mercancía se
  * mueva: si ya se abonó MÁS de lo que vale lo que queda, hay que avisar. */
 export function abonosExcedenMercancia(totalUsd: number, abonadoUsd: number) {

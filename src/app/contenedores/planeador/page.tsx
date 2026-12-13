@@ -1,7 +1,7 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { obtenerPerfilActual } from "@/lib/perfil";
-import { armarColumna } from "@/lib/planeador";
+import { armarBolsa, armarColumna } from "@/lib/planeador";
 import { Logo } from "@/components/logo";
 import { MenuMas } from "../../menu-mas";
 import { SelectorVistaContenedores } from "../selector-vista";
@@ -34,6 +34,7 @@ export default async function PaginaPlaneador() {
   const faltaSql = Boolean(traslados.error && /does not exist|schema cache|Could not find/i.test(traslados.error.message));
 
   const columnas = (contenedores ?? []).map((c) => armarColumna(c, productos ?? [], pagos ?? []));
+  const bolsa = armarBolsa(productos ?? []);
 
   return (
     <div className="min-h-screen bg-zinc-50">
@@ -62,7 +63,7 @@ export default async function PaginaPlaneador() {
           </div>
         )}
 
-        <Planeador columnas={columnas} traslados={traslados.data ?? []} verDinero={verDinero} />
+        <Planeador columnas={columnas} bolsa={bolsa} traslados={traslados.data ?? []} verDinero={verDinero} />
       </main>
     </div>
   );
